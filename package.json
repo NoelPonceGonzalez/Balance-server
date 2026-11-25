@@ -9,7 +9,9 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/domain/finance.test.ts src/domain/market.test.ts src/domain/skins.test.ts src/domain/invest.test.ts src/domain/events.test.ts src/domain/limits.test.ts",
+    "pretest": "node scripts/ensure-platform.mjs",
+    "test": "tsx --test \"src/**/*.test.ts\"",
+    "test:integration": "tsx --test --test-concurrency=1 \"src/**/*.integration.ts\"",
     "db:check": "tsx src/scripts/check-db.ts",
     "seed:dev": "tsx src/scripts/seed-dev.ts"
   },
