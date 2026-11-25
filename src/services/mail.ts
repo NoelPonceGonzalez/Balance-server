@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { HttpError } from '../http.js';
+import { externalEffectsEnabled } from '../config/effects.js';
 
 function emailConfig() {
   const user = process.env.EMAIL_USER?.trim() || '';
@@ -16,10 +17,13 @@ function emailConfig() {
 }
 
 export function mailEnabled(): boolean {
-  return emailConfig().enabled;
+  return externalEffectsEnabled() && emailConfig().enabled;
 }
 
 export async function sendPasswordCode(to: string, code: string): Promise<void> {
+  if (!externalEffectsEnabled()) {
+    throw new HttpError(503, 'En desarrollo y pruebas no se envían correos.');
+  }
   const email = emailConfig();
   if (!email.enabled) {
     throw new HttpError(503, 'El envío de correo no está configurado en el servidor.');

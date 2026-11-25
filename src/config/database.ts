@@ -1,6 +1,7 @@
 import dns from 'dns';
 import mongoose from 'mongoose';
 import { config } from './env.js';
+import { assertDatabaseAllowed } from './db-guard.js';
 
 const PUBLIC_DNS = ['1.1.1.1', '8.8.8.8'];
 const RETRY_DELAYS_MS = [3000, 5000, 10000, 20000, 30000];
@@ -49,10 +50,14 @@ async function attemptConnection(): Promise<void> {
   connecting = true;
   try {
     await mongoose.connect(config.mongodbUri, { serverSelectionTimeoutMS: 8000 });
-    if (mongoose.connection.name === 'powerlifting') {
+    try {
+      // Segunda comprobación con el nombre real que devuelve Mongo (por si la cadena no lo llevaba).
+      assertDatabaseAllowed(config.nodeEnv, mongoose.connection.name);
+    } catch (guard) {
       fatal = true;
       await mongoose.disconnect();
-      console.error('❌ Esta aplicación no puede usar la base de datos de Powerlifting. En MONGODB_URI la base tiene que llamarse patrimonio.');
+      console.error(`❌ ${guard instanceof Error ? guard.message : String(guard)}`);
+      process.exitCode = 1;
       return;
     }
     attempt = 0;

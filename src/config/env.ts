@@ -1,6 +1,7 @@
 import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { assertDatabaseAllowed, databaseNameOf } from './db-guard.js';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(currentDir, '..', '..', '.env') });
@@ -19,11 +20,15 @@ function requiredSecret(name: string, devFallback: string): string {
   return devFallback;
 }
 
+const mongodbUri = process.env.MONGODB_URI?.trim() || 'mongodb://127.0.0.1:27017/patrimonio_dev';
+
 export const config = {
   port: parseInt(process.env.PORT || '3010', 10),
   nodeEnv,
   jwtSecret: requiredSecret('JWT_SECRET', 'dev-only-patrimonio-secret'),
-  mongodbUri: process.env.MONGODB_URI?.trim() || 'mongodb://127.0.0.1:27017/patrimonio',
+  mongodbUri,
+  /** Base de datos autorizada para este entorno. La guarda se comprueba al cargar la configuración. */
+  databaseName: assertDatabaseAllowed(nodeEnv, databaseNameOf(mongodbUri)),
 };
 
 export function getCorsAllowedOrigins(): string[] {

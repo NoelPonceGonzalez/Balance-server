@@ -4,12 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "node scripts/ensure-platform.mjs",
     "dev": "cross-env PORT=3010 nodemon",
     "build": "tsc",
     "start": "node dist/index.js",
     "lint": "tsc --noEmit",
     "test": "tsx --test src/domain/finance.test.ts src/domain/market.test.ts src/domain/skins.test.ts src/domain/invest.test.ts src/domain/events.test.ts src/domain/limits.test.ts",
-    "db:check": "tsx src/scripts/check-db.ts"
+    "db:check": "tsx src/scripts/check-db.ts",
+    "seed:dev": "tsx src/scripts/seed-dev.ts"
   },
   "dependencies": {
     "@simplewebauthn/server": "^14.1.0",
@@ -36,5 +38,8 @@
     "nodemon": "^3.1.14",
     "tsx": "^4.21.0",
     "typescript": "^5.8.2"
+  },
+  "engines": {
+    "node": ">=22.12.0 <23"
   }
 }

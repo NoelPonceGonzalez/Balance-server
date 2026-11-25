@@ -3,6 +3,7 @@ import webpush from 'web-push';
 import { PushSub } from '../models/PushSub.js';
 import { Notification } from '../models/Notification.js';
 import { Watch } from '../models/Watch.js';
+import { externalEffectsEnabled } from '../config/effects.js';
 import { offerIdentity } from './watches.js';
 
 function pair() {
@@ -44,6 +45,8 @@ function sameUser(userId: string) {
 }
 
 export async function sendToUser(userId: string, payload: { title: string; body: string; url?: string | null; image?: string | null; tag?: string | null }): Promise<PushResult> {
+  // En desarrollo y pruebas no se envía nada a dispositivos reales.
+  if (!externalEffectsEnabled()) return { sent: 0, removed: 0, error: null };
   if (!prepare()) return { sent: 0, removed: 0, error: 'sin-claves' };
   const subs = await PushSub.find(sameUser(userId));
   if (!subs.length) return { sent: 0, removed: 0, error: 'sin-dispositivo' };
