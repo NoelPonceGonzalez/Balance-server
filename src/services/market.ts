@@ -29,6 +29,7 @@ import { csfloatBoard, scheduleSkinRefresh, searchSkins } from './skins.js';
 import { sendToUser } from './push.js';
 import { checkPurchaseWatches, offerIdentity, purchasesFor } from './watches.js';
 import { checkInvestPlans, investCoins } from './invest-watch.js';
+import { checkLimitOrders, limitAssets } from './limit-orders.js';
 import { checkAssetEvents } from './asset-events.js';
 import { checkSkinWatches, checkTrackedListings } from './csfloat-listings.js';
 import { withMoves } from './story.js';
@@ -514,6 +515,7 @@ async function doRefresh() {
     if (source === 'yahoo' && externalId && !listings.includes(externalId)) listings.push(externalId);
   }
   for (const asset of await investCoins()) if (!coins.includes(asset)) coins.push(asset);
+  for (const asset of await limitAssets()) if (!coins.includes(asset)) coins.push(asset);
   try {
     const coinQuotes = await fetchCoins(coins);
     const got = new Set(coinQuotes.map((quote) => quote.externalId));
@@ -558,6 +560,11 @@ async function doRefresh() {
     await checkPurchaseWatches();
   } catch (error) {
     console.error('compras', error instanceof Error ? error.message : error);
+  }
+  try {
+    await checkLimitOrders();
+  } catch (error) {
+    console.error('órdenes límite', error instanceof Error ? error.message : error);
   }
   try {
     await checkTrackedListings();
