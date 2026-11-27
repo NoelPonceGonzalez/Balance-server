@@ -166,6 +166,16 @@ export function planMoves(input: {
   return out;
 }
 
+/**
+ * D050 (corregida 2026-11-27): ¿puede avisar este aviso de porcentaje («se mueve más de un X %»)?
+ *  - Configurado a mano por el usuario (`pctSetByUser`): sí, siempre, como los avisos de precio.
+ *  - Creado solo o antiguo sin origen fiable: solo si el activo está en cartera o con estrella. Así no se
+ *    reactivan en bloque avisos huérfanos antiguos (migrarlos requiere autorización).
+ */
+export function bandAllowed(alert: { pctSetByUser?: Date | string | null }, followed: boolean): boolean {
+  return Boolean(alert.pctSetByUser) || followed;
+}
+
 /** Un aviso personalizado de precio (por encima / por debajo) es independiente del seguimiento. */
 export function hasPriceRule(alert: { above?: number | null; below?: number | null }): boolean {
   return alert.above != null || alert.below != null;

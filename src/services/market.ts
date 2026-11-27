@@ -1,7 +1,7 @@
 import { Account } from '../models/Account.js';
 import { Alert } from '../models/Alert.js';
 import { Follow } from '../models/Follow.js';
-import { followBook, mayTellMove, type Followed } from '../domain/follow.js';
+import { bandAllowed, followBook, mayTellMove, type Followed } from '../domain/follow.js';
 import { Holding } from '../models/Holding.js';
 import { Notification } from '../models/Notification.js';
 import { Quote } from '../models/Quote.js';
@@ -468,7 +468,7 @@ export async function checkAlerts() {
   // o con estrella. Los avisos de precio (por encima / por debajo) son personalizados y van siempre.
   const follow = await followOf(
     alerts
-      .filter((alert) => alert.userId && alert.watching && alert.thresholdPct > 0)
+      .filter((alert) => alert.userId && alert.watching && alert.thresholdPct > 0 && !alert.pctSetByUser)
       .map((alert) => ({ userId: String(alert.userId), quoteKey: alert.quoteKey })),
   );
   const levelWindow = 24 * 60 * 60 * 1000;
@@ -500,7 +500,7 @@ export async function checkAlerts() {
       });
       await sendToUser(userId, { title, body, url: '/', image: quote.image, tag: quote.key });
     };
-    if (band.fire && quote.changePct != null && alert.thresholdPct > 0 && mayTellMove(follow, userId, alert.quoteKey)) {
+    if (band.fire && quote.changePct != null && alert.thresholdPct > 0 && bandAllowed(alert, mayTellMove(follow, userId, alert.quoteKey))) {
       const verb = band.fire === 'up' ? 'sube' : 'baja';
       await tell(
         `Cotización de ${quote.name} ${verb}`,
@@ -1142,7 +1142,7 @@ export async function followQuote(source: QuoteSource, externalId: string): Prom
 export async function saveAlert(
   userId: string,
   quoteKeyValue: string,
-  input: { thresholdPct: number; above: number | null; below: number | null; enabled: boolean; watching?: boolean },
+  input: { thresholdPct: number; above: number | null; below: number | null; enabled: boolean; watching?: boolean; byUser?: boolean },
 ) {
   const current = await Alert.findOne({ userId, quoteKey: quoteKeyValue });
   const next = current || new Alert({ userId, quoteKey: quoteKeyValue });
@@ -1154,6 +1154,8 @@ export async function saveAlert(
   next.below = input.below;
   next.enabled = input.enabled;
   if (input.watching) next.watching = true;
+  // Configuración explícita del usuario: el aviso de porcentaje queda marcado como suyo (D050).
+  if (input.byUser) next.pctSetByUser = input.thresholdPct > 0 ? new Date() : null;
   await next.save();
   return next;
 }

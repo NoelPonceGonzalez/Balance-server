@@ -212,6 +212,7 @@ router.patch(
       below,
       enabled: req.body?.enabled !== false,
       watching: true,
+      byUser: true,
     });
     await checkAlerts();
     res.json({
@@ -404,12 +405,16 @@ router.post(
     if (!source) throw new HttpError(400, 'Esa cotización no es de un mercado.');
     const above = asOptionalMoney(req.body?.above, 'El precio superior');
     const below = asOptionalMoney(req.body?.below, 'El precio inferior');
-    if (!(above != null && above > 0) && !(below != null && below > 0)) {
-      throw new HttpError(400, 'Pon un precio por encima, por debajo, o los dos.');
+    // Aviso de variación porcentual configurado a mano (opcional): avisa aunque no lo tengas ni lo sigas.
+    const pct = req.body?.pct == null || req.body?.pct === '' ? 0 : asMoney(req.body.pct, 'El porcentaje', true);
+    if (pct !== 0 && (pct < 0.1 || pct > 100)) throw new HttpError(400, 'El porcentaje tiene que estar entre 0,1 % y 100 %.');
+    if (!(above != null && above > 0) && !(below != null && below > 0) && !(pct > 0)) {
+      throw new HttpError(400, 'Pon un precio por encima, por debajo, un porcentaje, o varios.');
     }
     await followQuote(source, externalId);
     await saveAlert(userId, `${source}:${externalId}`, {
-      thresholdPct: 0,
+      byUser: true,
+      thresholdPct: pct,
       above: above != null && above > 0 ? above : null,
       below: below != null && below > 0 ? below : null,
       enabled: true,

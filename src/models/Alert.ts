@@ -11,6 +11,9 @@ const AlertSchema = new mongoose.Schema(
     below: { type: Number, default: null },
     belowArmed: { type: Boolean, default: true },
     watching: { type: Boolean, default: false },
+    // Cuándo configuró el usuario a mano el aviso de porcentaje (D050). Null en los avisos creados solos
+    // (`rememberAlert`) y en los antiguos, cuyo origen no se puede asegurar con los datos.
+    pctSetByUser: { type: Date, default: null },
     enabled: { type: Boolean, default: true },
   },
   { timestamps: true },
