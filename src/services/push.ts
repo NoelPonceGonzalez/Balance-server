@@ -5,6 +5,7 @@ import { Notification } from '../models/Notification.js';
 import { Watch } from '../models/Watch.js';
 import { externalEffectsEnabled } from '../config/effects.js';
 import { offerIdentity } from './watches.js';
+import { pushAudience } from '../domain/push-audience.js';
 
 function pair() {
   const publicKey = process.env.VAPID_PUBLIC_KEY?.trim();
@@ -63,6 +64,8 @@ export async function sendToUser(userId: string, payload: { title: string; body:
           url: payload.url || '/',
           image: payload.image || '',
           tag: payload.tag || '',
+          // Huella del destinatario: el móvil solo enseña el detalle si la sesión abierta es de este usuario.
+          u: pushAudience(userId),
         }),
         { TTL: 12 * 60 * 60, urgency: 'high' },
       );
