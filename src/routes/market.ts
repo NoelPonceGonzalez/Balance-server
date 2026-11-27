@@ -8,7 +8,7 @@ import { authenticateToken, requireGate, type AuthRequest } from '../middleware/
 import { asyncRoute, HttpError } from '../http.js';
 import { asId, asMoney, asOptionalMoney, asText } from '../validate.js';
 import { instantInMadrid, isQuoteId, priceGrainNote, sharesForLump, type QuoteSource } from '../domain/market.js';
-import { attachQuote, checkAlerts, followQuote, marketFor, marketSkinMoves, priceAt, saveAlert, searchMarket, starQuote, unlinkQuote } from '../services/market.js';
+import { attachQuote, catalogIndex, checkAlerts, followQuote, marketFor, marketGroup, marketSkinMoves, priceAt, saveAlert, searchMarket, starQuote, unlinkQuote } from '../services/market.js';
 import { currencyBoard } from '../services/fx.js';
 import { itemStory } from '../services/story.js';
 import { rankForSkin, searchSkins, worthNear } from '../services/skins.js';
@@ -52,6 +52,22 @@ router.get(
   '/fx',
   asyncRoute(async (_req, res) => {
     res.json(await currencyBoard());
+  }),
+);
+
+router.get(
+  '/catalog',
+  asyncRoute(async (req, res) => {
+    const group = asText(req.query.group, 'La categoría', 12);
+    if (!/^[a-z]{2,12}$/.test(group)) throw new HttpError(400, 'La categoría no es válida.');
+    res.json(await marketGroup(group));
+  }),
+);
+
+router.get(
+  '/catalog-index',
+  asyncRoute(async (_req, res) => {
+    res.json(catalogIndex());
   }),
 );
 

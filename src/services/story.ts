@@ -1,5 +1,6 @@
 import { resolveSkinLink, seriesMove, skinBaseName, SKIN_WEARS, wearOf } from '../domain/skins.js';
 import { roundMoney } from '../domain/finance.js';
+import { isRawValue } from '../domain/catalog.js';
 import { Holding } from '../models/Holding.js';
 import { csfloatWearPrices, medianEur, pricedHistory } from './skins.js';
 
@@ -55,6 +56,9 @@ async function coinSeries(id: string, days: number): Promise<StoryPoint[]> {
   return (await coinPoints(id, days)).map((point) => ({ at: new Date(point.at).toISOString(), eur: point.eur }));
 }
 
+/** Mercados de Yahoo con histórico (Bloque F.1 añade materias primas, divisas, bonos e inmobiliario cotizado). */
+const YAHOO_KINDS = new Set(['etf', 'stock', 'gold', 'silver', 'oil', 'copper', 'index', 'commodity', 'fx', 'bond', 'reit']);
+
 function yahooQuery(days: number): { range: string; interval: string } {
   if (days <= 1) return { range: '1d', interval: '15m' };
   if (days <= 7) return { range: '5d', interval: '60m' };
@@ -80,7 +84,7 @@ async function yahooPoints(symbol: string, days: number): Promise<{ at: number; 
   const result = data.chart?.result?.[0];
   const closes = result?.indicators?.quote?.[0]?.close || [];
   const times = result?.timestamp || [];
-  const index = symbol.startsWith('^');
+  const index = isRawValue(symbol);
   const rate = index ? 1 : await eurPer((result?.meta?.currency || 'USD').toUpperCase());
   if (!rate) return [];
   return times.flatMap((stamp, index) => {
@@ -214,11 +218,11 @@ export async function itemStory(userId: string, input: { kind: string; key: stri
       const move = spanChange(shown, span.label);
       return { series: shown, ...move, floats: [], note: `La gráfica y el porcentaje son el mismo tramo: ${span.label}, en euros.` };
     }
-    if ((input.kind === 'etf' || input.kind === 'stock' || input.kind === 'gold' || input.kind === 'silver' || input.kind === 'oil' || input.kind === 'copper' || input.kind === 'index') && input.key.startsWith('yahoo:')) {
+    if (YAHOO_KINDS.has(input.kind) && input.key.startsWith('yahoo:')) {
       const symbol = input.key.slice('yahoo:'.length);
       const series = trimSeries(await cachedSeries(`yahoo:${symbol}:${span.days}`, () => yahooSeries(symbol, span.days)), span.days);
       const move = spanChange(series, span.label);
-      const unit = input.kind === 'index' ? 'en puntos' : 'en euros';
+      const unit = input.kind === 'index' ? 'en puntos' : input.kind === 'fx' ? 'en tipo de cambio' : input.kind === 'bond' ? 'en rentabilidad (%)' : 'en euros';
       const grain = span.days <= 7 ? 'el precio de cada momento' : 'el cierre de cada día';
       return { series, ...move, floats: [], note: `La gráfica y el porcentaje son ${grain}: ${span.label}, ${unit}.` };
     }

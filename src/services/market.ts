@@ -35,6 +35,7 @@ import { checkLimitOrders, limitAssets } from './limit-orders.js';
 import { checkAssetEvents } from './asset-events.js';
 import { checkSkinWatches, checkTrackedListings } from './csfloat-listings.js';
 import { withMoves } from './story.js';
+import { CATALOG, CATALOG_GROUPS, isRawValue, movers } from '../domain/catalog.js';
 
 const UA = 'Mozilla/5.0';
 const FRESH_MS = 45_000;
@@ -279,7 +280,8 @@ async function fetchListing(symbol: string, fx: Record<string, number>): Promise
   const meta = result?.meta;
   if (!meta?.regularMarketPrice || !Number.isFinite(meta.regularMarketPrice)) return null;
   const currency = (meta.currency || 'USD').toUpperCase();
-  const points = symbol.startsWith('^');
+  // Índices, divisas y rentabilidades de bonos se guardan tal cual (puntos, tipo de cambio, %), no en euros.
+  const points = isRawValue(symbol);
   const priceEur = points ? meta.regularMarketPrice : priceInEur(meta.regularMarketPrice, currency, fx);
   if (priceEur == null) return null;
   const previous = meta.chartPreviousClose;
@@ -619,8 +621,9 @@ async function doRefresh() {
   scheduleSkinRefresh();
 }
 
-let topCoins: { at: number; quotes: LiveQuote[] } | null = null;
+let topCoins: { at: number; quotes: LiveQuote[]; all: LiveQuote[] } | null = null;
 
+/** Las 40 primeras van al tablero (como antes); la lista completa (hasta 100) la usa la categoría Cripto. */
 async function fetchTopCoins(): Promise<LiveQuote[]> {
   if (topCoins && Date.now() - topCoins.at < 3 * 60_000) return topCoins.quotes;
   const data = (await readJson(
@@ -653,10 +656,10 @@ async function fetchTopCoins(): Promise<LiveQuote[]> {
         changeLabel: '24 h' as const,
         sparkline: downsample(row.sparkline_in_7d?.price || []),
       }];
-    })
-    .slice(0, 40);
-  topCoins = { at: Date.now(), quotes };
-  return quotes;
+    });
+  // Misma petición de siempre (per_page=100): antes se descartaban las que pasaban de 40.
+  topCoins = { at: Date.now(), quotes: quotes.slice(0, 40), all: quotes };
+  return topCoins.quotes;
 }
 
 export function refreshMarket(): Promise<void> {
@@ -749,6 +752,169 @@ async function refreshGames() {
   } catch (error) {
     console.error('csfloat', error instanceof Error ? error.message : error);
   }
+}
+
+/* ───────── Catálogo bajo demanda (Bloque F.1) ─────────
+   Cada categoría se cotiza al abrirla, como mucho cada 10 min, de una en una, con 2 peticiones a la vez y
+   siempre después del ciclo de 60 s (avisos), que no cambia: así el catálogo no le quita ritmo ni cupo. */
+const GROUP_TTL = 10 * 60_000;
+const groupAt = new Map<string, number>();
+const groupInflight = new Map<string, Promise<void>>();
+let groupChain: Promise<void> = Promise.resolve();
+
+async function refreshGroup(id: string) {
+  const group = CATALOG_GROUPS.get(id);
+  if (!group) return;
+  if (refreshing) await refreshing;
+  const fx = Object.keys(fxCache).length ? fxCache : await loadFx();
+  await pool(group.entries.map((entry) => entry.symbol), 2, async (symbol) => {
+    try {
+      const quote = await fetchListing(symbol, fx);
+      if (!quote) {
+        await markQuoteError('yahoo', symbol, 'Yahoo Finance no ha devuelto este símbolo.');
+        return;
+      }
+      await saveQuote(quote);
+    } catch (error) {
+      await markQuoteError('yahoo', symbol, limited(error) ? 'Hay que esperar un momento para actualizar este precio.' : error instanceof Error ? error.message : 'Yahoo Finance no responde.');
+    }
+  });
+  groupAt.set(id, Date.now());
+}
+
+function queueGroup(id: string): Promise<void> {
+  const running = groupInflight.get(id);
+  if (running) return running;
+  const run = groupChain
+    .then(() => refreshGroup(id))
+    .catch((error) => console.error('catálogo', error instanceof Error ? error.message : error))
+    .finally(() => groupInflight.delete(id));
+  groupChain = run;
+  groupInflight.set(id, run);
+  return run;
+}
+
+const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+type CatalogQuote = { key: string; symbol: string; name: string; image?: string | null; source: string; priceEur: number; changePct?: number | null; changeLabel: string; sparkline?: number[]; fetchedAt?: Date | null; error?: string | null };
+
+function catalogTape(quote: CatalogQuote, kind: string, name: string, sub?: string) {
+  const fetchedAt = quote.fetchedAt ? new Date(quote.fetchedAt).toISOString() : null;
+  return {
+    key: quote.key,
+    kind,
+    name,
+    symbol: quote.symbol,
+    image: quote.image || null,
+    sourceLabel: sourceLabel(quote.source as QuoteSource),
+    priceEur: quote.priceEur,
+    changePct: quote.changePct ?? null,
+    changeLabel: quote.changeLabel,
+    sparkline: quote.sparkline || [],
+    fetchedAt,
+    stale: !fetchedAt || Date.now() - new Date(fetchedAt).getTime() > STALE_MS,
+    error: quote.error || null,
+    ...(sub ? { sub } : {}),
+  };
+}
+
+function coinTape(quote: LiveQuote, at: number) {
+  const fetchedAt = new Date(at).toISOString();
+  return {
+    key: quoteKey(quote.source, quote.externalId),
+    kind: 'crypto',
+    name: quote.name,
+    symbol: quote.symbol,
+    image: quote.image,
+    sourceLabel: sourceLabel(quote.source),
+    priceEur: quote.priceEur,
+    changePct: quote.changePct,
+    changeLabel: quote.changeLabel,
+    sparkline: quote.sparkline,
+    fetchedAt,
+    stale: Date.now() - at > 2 * STALE_MS,
+    error: null,
+  };
+}
+
+/** Una categoría del catálogo con sus cotizaciones guardadas; si están viejas, se piden en segundo plano. */
+export async function marketGroup(id: string) {
+  if (id === 'crypto') {
+    try {
+      if (!topCoins || Date.now() - topCoins.at >= 3 * 60_000) await fetchTopCoins();
+    } catch {
+      // Sin respuesta de CoinGecko: se enseña lo último que hubo (con su antigüedad).
+    }
+    const items = topCoins ? topCoins.all.map((quote) => coinTape(quote, topCoins!.at)) : [];
+    return { id, title: 'Cripto', kind: 'crypto', total: items.length, loading: false, updatedAt: topCoins ? new Date(topCoins.at).toISOString() : null, items };
+  }
+  const group = CATALOG_GROUPS.get(id);
+  if (!group) throw new HttpError(404, 'Esa categoría no existe.');
+  const keys = group.entries.map((entry) => quoteKey('yahoo', entry.symbol));
+  const old = Date.now() - (groupAt.get(id) ?? 0) > GROUP_TTL;
+  const run = old ? queueGroup(id) : groupInflight.get(id);
+  let quotes = await Quote.find({ key: { $in: keys } }).lean();
+  if (!quotes.length && run) {
+    // Primera vez: se espera un poco a que lleguen (sin bloquear más de 9 s).
+    await Promise.race([run, wait(9_000)]);
+    quotes = await Quote.find({ key: { $in: keys } }).lean();
+  }
+  const byKey = new Map(quotes.map((quote) => [quote.key, quote]));
+  const items = group.entries.flatMap((entry) => {
+    const quote = byKey.get(quoteKey('yahoo', entry.symbol));
+    if (!quote || quote.priceEur == null) return [];
+    return [catalogTape(quote as CatalogQuote, group.kind, entry.name, entry.sub)];
+  });
+  const newest = items.reduce((max, item) => (item.fetchedAt && item.fetchedAt > max ? item.fetchedAt : max), '');
+  return { id, title: group.title, kind: group.kind, total: group.entries.length, loading: groupInflight.has(id), updatedAt: newest || null, items };
+}
+
+/** Índice del catálogo para la búsqueda (nombres y símbolos, sin precios). */
+export function catalogIndex() {
+  const listed = CATALOG.flatMap((group) => group.entries.map((entry) => ({ key: quoteKey('yahoo', entry.symbol), group: group.id, kind: group.kind, symbol: entry.symbol, name: entry.name, sub: entry.sub || null, image: null as string | null })));
+  const coins = (topCoins?.all || []).map((quote) => ({ key: quoteKey(quote.source, quote.externalId), group: 'crypto', kind: 'crypto', symbol: quote.symbol, name: quote.name, sub: null, image: quote.image }));
+  return { entries: [...coins, ...listed] };
+}
+
+let overview: { at: number; data: Awaited<ReturnType<typeof buildOverview>> } | null = null;
+
+/** Resumen de categorías y mayores movimientos para la portada. Igual para todos los usuarios: caché de 60 s. */
+async function buildOverview() {
+  const keys = CATALOG.flatMap((group) => group.entries.map((entry) => quoteKey('yahoo', entry.symbol)));
+  const quotes = (await Quote.find({ key: { $in: keys } }).lean()) as unknown as CatalogQuote[];
+  const byKey = new Map(quotes.map((quote) => [quote.key, quote]));
+  const now = Date.now();
+  const groups = CATALOG.map((group) => {
+    const rows = group.entries.flatMap((entry) => {
+      const quote = byKey.get(quoteKey('yahoo', entry.symbol));
+      return quote && quote.priceEur != null && !quote.error ? [{ entry, quote }] : [];
+    });
+    const lead = [...rows].filter((row) => row.quote.changePct != null).sort((a, b) => Math.abs(b.quote.changePct ?? 0) - Math.abs(a.quote.changePct ?? 0))[0];
+    return { id: group.id, title: group.title, kind: group.kind as string, total: group.entries.length, priced: rows.length, lead: lead ? { symbol: lead.quote.symbol, name: lead.entry.name, changePct: lead.quote.changePct ?? null } : null };
+  });
+  const coins = topCoins?.all || [];
+  const coinLead = [...coins].filter((quote) => quote.changePct != null).sort((a, b) => Math.abs(b.changePct ?? 0) - Math.abs(a.changePct ?? 0))[0];
+  groups.unshift({ id: 'crypto', title: 'Cripto', kind: 'crypto', total: coins.length, priced: coins.length, lead: coinLead ? { symbol: coinLead.symbol, name: coinLead.name, changePct: coinLead.changePct } : null });
+  const stockRows = CATALOG.filter((group) => group.kind === 'stock').flatMap((group) => group.entries.flatMap((entry) => {
+    const quote = byKey.get(quoteKey('yahoo', entry.symbol));
+    return quote && quote.priceEur != null ? [{ ...catalogTape(quote, 'stock', entry.name, group.title), changePct: quote.changePct ?? null, fetchedAt: quote.fetchedAt ? new Date(quote.fetchedAt).toISOString() : null, error: quote.error || null }] : [];
+  }));
+  const coinRows = topCoins ? coins.map((quote) => coinTape(quote, topCoins!.at)) : [];
+  return {
+    groups,
+    movers: {
+      // Bolsa: la sesión más reciente leída en las últimas 24 h. Cripto: 24 h de CoinGecko.
+      bolsa: movers(stockRows, now, 24 * 3_600_000),
+      cripto: movers(coinRows, now, 30 * 60_000),
+    },
+  };
+}
+
+async function catalogOverview() {
+  if (overview && Date.now() - overview.at < 60_000) return overview.data;
+  const data = await buildOverview();
+  overview = { at: Date.now(), data };
+  return data;
 }
 
 export async function ensureFresh() {
@@ -901,6 +1067,7 @@ export async function marketFor(userId: string) {
       cs2: gameRows.find((row) => row.kind === 'cs2' && row.appIcon)?.appIcon || null,
       tf2: gameRows.find((row) => row.kind === 'tf2' && row.appIcon)?.appIcon || null,
     },
+    catalog: await catalogOverview(),
     purchases: await purchasesFor(userId),
     signals: await signalsFor(userId, alertOf),
     followed: await followedRows(items, follows.map((row) => row.quoteKey), alerts),
