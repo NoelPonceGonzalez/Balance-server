@@ -1,5 +1,7 @@
+import { Account } from '../models/Account.js';
 import { Holding } from '../models/Holding.js';
 import { Alert } from '../models/Alert.js';
+import { Follow } from '../models/Follow.js';
 import { Notification } from '../models/Notification.js';
 import { Plan } from '../models/Plan.js';
 import { Quote } from '../models/Quote.js';
@@ -7,6 +9,7 @@ import { User } from '../models/User.js';
 import { ipoNotices, moveWorthTelling, readIpoCalendar, type AssetBook, type IpoRow } from '../domain/events.js';
 import { INVEST_ASSETS } from '../domain/invest.js';
 import { todayKey } from '../domain/finance.js';
+import { followBook, planMoves, type Followed } from '../domain/follow.js';
 import { sendToUser } from './push.js';
 
 const GAP_MS = 30 * 60_000;
@@ -14,7 +17,8 @@ const FRESH_MS = 6 * 60 * 60_000;
 let lastRun = 0;
 let running: Promise<void> | null = null;
 
-type Book = AssetBook & { moves: Map<string, { name: string; assetClass: string; quoteKey: string }> };
+type Book = AssetBook;
+type FollowMap = Map<string, Map<string, Followed>>;
 
 function money(value: number | null): string {
   if (value == null) return '—';
@@ -43,29 +47,49 @@ async function calendar(): Promise<IpoRow[]> {
   return rows;
 }
 
-async function books(): Promise<Map<string, Book>> {
+async function books(): Promise<{ owned: Map<string, Book>; follow: FollowMap }> {
   const holdings = await Holding.find({
     assetClass: { $in: ['crypto', 'stock', 'etf'] },
     quantity: { $gt: 0 },
-  }).select('userId name symbol assetClass quoteKey');
+  }).select('userId accountId name symbol assetClass quoteKey quantity followMarket');
+  // Una posición en una cuenta archivada ya no es «tu cartera» (Mercado tampoco la enseña).
+  const accountIds = [...new Set(holdings.map((holding) => String(holding.accountId)))];
+  const archived = new Set(
+    accountIds.length
+      ? (await Account.find({ _id: { $in: accountIds }, archived: true }).select('_id')).map((account) => String(account._id))
+      : [],
+  );
+  const follows = await Follow.find({}).select('userId quoteKey');
   const plans = await Plan.find({ kind: 'inversion', 'buys.done': false }).select('userId buys.asset');
   const byUser = new Map<string, Book>();
   const bookFor = (userId: string) => {
     const current = byUser.get(userId);
     if (current) return current;
-    const created: Book = { crypto: [], listed: [], moves: new Map() };
+    const created: Book = { crypto: [], listed: [] };
     byUser.set(userId, created);
     return created;
   };
   for (const holding of holdings) {
+    if (archived.has(String(holding.accountId))) continue;
     const book = bookFor(String(holding.userId));
     const name = holding.name || holding.symbol || 'Un activo';
     if (holding.assetClass === 'crypto' && !book.crypto.includes(name)) book.crypto.push(name);
     if ((holding.assetClass === 'stock' || holding.assetClass === 'etf') && !book.listed.includes(name)) book.listed.push(name);
-    if (holding.quoteKey && !book.moves.has(holding.quoteKey)) {
-      book.moves.set(holding.quoteKey, { name, assetClass: holding.assetClass, quoteKey: holding.quoteKey });
-    }
   }
+  // Seguimiento (contrato 2026-11-27): posiciones vivas + estrellas, un activo una vez por usuario.
+  const follow = followBook(
+    holdings.map((holding) => ({
+      userId: String(holding.userId),
+      accountId: String(holding.accountId),
+      quoteKey: holding.quoteKey,
+      quantity: holding.quantity,
+      assetClass: holding.assetClass,
+      name: holding.name || holding.symbol || 'Un activo',
+      followMarket: holding.followMarket,
+    })),
+    archived,
+    follows.map((row) => ({ userId: String(row.userId), quoteKey: row.quoteKey })),
+  );
   for (const plan of plans) {
     const book = bookFor(String(plan.userId));
     for (const buy of plan.buys || []) {
@@ -74,7 +98,7 @@ async function books(): Promise<Map<string, Book>> {
       if (name && !book.crypto.includes(name)) book.crypto.push(name);
     }
   }
-  return byUser;
+  return { owned: byUser, follow };
 }
 
 async function tell(userId: string, notice: { key: string; title: string; body: string; direction: 'up' | 'down'; changePct?: number | null; priceEur?: number | null; image?: string | null }): Promise<void> {
@@ -92,46 +116,57 @@ async function tell(userId: string, notice: { key: string; title: string; body: 
   void sendToUser(userId, { title: notice.title, body: notice.body, url: '/', image: notice.image, tag: notice.key }).catch(() => undefined);
 }
 
-async function tellMoves(userId: string, book: Book, today: string): Promise<void> {
-  const keys = [...book.moves.keys()];
+/**
+ * Avisos de «se mueve mucho» para lo que cada usuario tiene o sigue con estrella. Mismos umbrales, límite y
+ * clave por día que antes; ahora con una consulta de cotizaciones y otra de avisos para todos los usuarios
+ * (antes, una por usuario y otra por activo).
+ */
+async function tellMoves(follow: FollowMap, todayOf: (userId: string) => string): Promise<void> {
+  const keys = [...new Set([...follow.values()].flatMap((mine) => [...mine.keys()]))];
   if (!keys.length) return;
-  const quotes = await Quote.find({ key: { $in: keys } }).select('key name priceEur changePct fetchedAt error image');
-  const byKey = new Map(quotes.map((quote) => [quote.key, quote]));
-  let sent = 0;
-  for (const item of book.moves.values()) {
-    if (sent >= 4) return;
-    const quote = byKey.get(item.quoteKey);
-    if (!quote || quote.error || quote.priceEur == null) continue;
-    if (Date.now() - new Date(quote.fetchedAt).getTime() > FRESH_MS) continue;
-    const change = quote.changePct ?? null;
-    const direction = moveWorthTelling(item.assetClass, change);
-    if (!direction || change == null) continue;
-    const covered = await Alert.exists({
-      userId,
-      quoteKey: item.quoteKey,
-      enabled: { $ne: false },
-      watching: true,
-      thresholdPct: { $gt: 0, $lte: Math.abs(change) },
+  const [quotes, bands] = await Promise.all([
+    Quote.find({ key: { $in: keys } }).select('key name priceEur changePct fetchedAt error image'),
+    Alert.find({ quoteKey: { $in: keys }, enabled: { $ne: false }, watching: true, thresholdPct: { $gt: 0 } }).select('userId quoteKey thresholdPct'),
+  ]);
+  const byKey = new Map(quotes.map((quote) => [quote.key, {
+    name: quote.name,
+    priceEur: quote.priceEur ?? null,
+    changePct: quote.changePct ?? null,
+    fetchedAt: quote.fetchedAt,
+    error: quote.error ?? null,
+    image: quote.image ?? null,
+  }]));
+  const band = new Map(bands.map((alert) => [`${String(alert.userId)}|${alert.quoteKey}`, alert.thresholdPct]));
+  const notices = planMoves({
+    book: follow,
+    quotes: byKey,
+    // Si su aviso de porcentaje ya cubre este movimiento, no se repite.
+    covered: (userId, quoteKey, change) => (band.get(`${userId}|${quoteKey}`) ?? Infinity) <= Math.abs(change),
+    todayOf,
+    worth: moveWorthTelling,
+    now: Date.now(),
+    freshMs: FRESH_MS,
+    money,
+    signedPct,
+  });
+  for (const notice of notices) {
+    await tell(notice.userId, {
+      key: notice.key,
+      title: notice.title,
+      body: notice.body,
+      direction: notice.direction,
+      changePct: notice.changePct,
+      priceEur: notice.priceEur,
+      image: notice.image,
     });
-    if (covered) continue;
-    const verb = direction === 'up' ? 'sube' : 'baja';
-    await tell(userId, {
-      key: `move:${item.quoteKey}:${today}:${direction}`,
-      title: `${item.name} ${verb} un ${new Intl.NumberFormat('es-ES', { maximumFractionDigits: 1 }).format(Math.abs(change))} %`,
-      body: `Lo tienes. En 24 h va ${signedPct(change)}. Ahora está en ${money(quote.priceEur)}.`,
-      direction,
-      changePct: change,
-      priceEur: quote.priceEur,
-      image: quote.image,
-    });
-    sent += 1;
   }
 }
 
 async function run(): Promise<void> {
-  const owned = await books();
-  if (!owned.size) return;
-  const users = await User.find({ _id: { $in: [...owned.keys()] } }).select('timezone');
+  const { owned, follow } = await books();
+  const userIds = [...new Set([...owned.keys(), ...follow.keys()])];
+  if (!userIds.length) return;
+  const users = await User.find({ _id: { $in: userIds } }).select('timezone');
   const zone = new Map(users.map((user) => [String(user._id), user.timezone || 'Europe/Madrid']));
   let listings: IpoRow[] = [];
   try {
@@ -139,9 +174,9 @@ async function run(): Promise<void> {
   } catch (error) {
     console.error('salidas a bolsa', error instanceof Error ? error.message : error);
   }
+  await tellMoves(follow, (userId) => todayKey(zone.get(userId) || 'Europe/Madrid'));
   for (const [userId, book] of owned) {
     const today = todayKey(zone.get(userId) || 'Europe/Madrid');
-    await tellMoves(userId, book, today);
     for (const notice of ipoNotices(listings, book, today)) {
       await tell(userId, { ...notice, direction: 'down' });
     }

@@ -1,5 +1,7 @@
 import { Account } from '../models/Account.js';
 import { Alert } from '../models/Alert.js';
+import { Follow } from '../models/Follow.js';
+import { followBook, mayTellMove, type Followed } from '../domain/follow.js';
 import { Holding } from '../models/Holding.js';
 import { Notification } from '../models/Notification.js';
 import { Quote } from '../models/Quote.js';
@@ -424,11 +426,51 @@ async function applyQuotes(fx: Record<string, number>) {
   for (const userId of users) await recordSnapshot(userId);
 }
 
+/**
+ * Qué siguen (cartera o estrella) los usuarios de estos pares usuario|activo. Tres consultas agrupadas para
+ * todos, nunca una por usuario o activo.
+ */
+async function followOf(pairs: { userId: string; quoteKey: string }[]): Promise<Map<string, Map<string, Followed>>> {
+  if (!pairs.length) return new Map();
+  const users = [...new Set(pairs.map((pair) => pair.userId))];
+  const keys = [...new Set(pairs.map((pair) => pair.quoteKey))];
+  const [holdings, follows] = await Promise.all([
+    Holding.find({ userId: { $in: users }, quoteKey: { $in: keys }, quantity: { $gt: 0 } }).select('userId accountId quoteKey quantity assetClass name followMarket'),
+    Follow.find({ userId: { $in: users }, quoteKey: { $in: keys } }).select('userId quoteKey'),
+  ]);
+  const accountIds = [...new Set(holdings.map((holding) => String(holding.accountId)))];
+  const archived = new Set(
+    accountIds.length
+      ? (await Account.find({ _id: { $in: accountIds }, archived: true }).select('_id')).map((account) => String(account._id))
+      : [],
+  );
+  return followBook(
+    holdings.map((holding) => ({
+      userId: String(holding.userId),
+      accountId: String(holding.accountId),
+      quoteKey: holding.quoteKey,
+      quantity: holding.quantity,
+      assetClass: holding.assetClass,
+      name: holding.name,
+      followMarket: holding.followMarket,
+    })),
+    archived,
+    follows.map((row) => ({ userId: String(row.userId), quoteKey: row.quoteKey })),
+  );
+}
+
 export async function checkAlerts() {
   const alerts = await Alert.find({ enabled: { $ne: false } });
   if (!alerts.length) return;
   const quotes = await Quote.find({ key: { $in: alerts.map((alert) => alert.quoteKey) } });
   const byKey = new Map(quotes.map((quote) => [quote.key, quote]));
+  // Contrato 2026-11-27: el aviso de «se mueve más de un X %» es general → solo si el activo está en cartera
+  // o con estrella. Los avisos de precio (por encima / por debajo) son personalizados y van siempre.
+  const follow = await followOf(
+    alerts
+      .filter((alert) => alert.userId && alert.watching && alert.thresholdPct > 0)
+      .map((alert) => ({ userId: String(alert.userId), quoteKey: alert.quoteKey })),
+  );
   const levelWindow = 24 * 60 * 60 * 1000;
   for (const alert of alerts) {
     const quote = byKey.get(alert.quoteKey);
@@ -458,7 +500,7 @@ export async function checkAlerts() {
       });
       await sendToUser(userId, { title, body, url: '/', image: quote.image, tag: quote.key });
     };
-    if (band.fire && quote.changePct != null && alert.thresholdPct > 0) {
+    if (band.fire && quote.changePct != null && alert.thresholdPct > 0 && mayTellMove(follow, userId, alert.quoteKey)) {
       const verb = band.fire === 'up' ? 'sube' : 'baja';
       await tell(
         `Cotización de ${quote.name} ${verb}`,
@@ -505,7 +547,9 @@ async function doRefresh() {
   const coins = [...new Set(holdings.filter((item) => item.quoteSource === 'coingecko' && item.quoteId).map((item) => item.quoteId as string))];
   const listings = [...new Set(holdings.filter((item) => item.quoteSource === 'yahoo' && item.quoteId).map((item) => item.quoteId as string))];
   const watched = await Alert.find({ enabled: { $ne: false }, watching: true }).select('quoteKey');
-  for (const alert of watched) {
+  // Los activos con estrella también se cotizan en cada pasada (misma frecuencia, solo lo que alguien sigue).
+  const starred = await Follow.distinct('quoteKey');
+  for (const alert of [...watched, ...starred.map((quoteKey) => ({ quoteKey }))]) {
     const key = String(alert.quoteKey || '');
     const cut = key.indexOf(':');
     if (cut < 1) continue;
@@ -762,10 +806,11 @@ export async function unlinkQuote(userId: string, holdingId: string) {
 
 export async function marketFor(userId: string) {
   if (Date.now() - lastAttemptAt >= FRESH_MS) void refreshMarket();
-  const [holdings, accounts, alerts] = await Promise.all([
+  const [holdings, accounts, alerts, follows] = await Promise.all([
     Holding.find({ userId }).sort({ name: 1 }),
     Account.find({ userId, archived: { $ne: true } }),
     Alert.find({ userId }),
+    Follow.find({ userId }).select('quoteKey'),
   ]);
   const names = new Map(accounts.map((account) => [String(account._id), account.name]));
   const tracked = holdings.filter((holding) => TRACKED.has(holding.assetClass) && names.has(String(holding.accountId)));
@@ -858,7 +903,89 @@ export async function marketFor(userId: string) {
     },
     purchases: await purchasesFor(userId),
     signals: await signalsFor(userId, alertOf),
+    followed: await followedRows(items, follows.map((row) => row.quoteKey), alerts),
   };
+}
+
+/**
+ * Sección «Siguiendo» de Mercado: lo que tienes en cartera y lo que sigues con estrella, una fila por activo,
+ * con marcas de cartera, estrella y aviso de precio.
+ */
+async function followedRows(
+  items: { quoteKey: string | null; quantity: number; assetClass: string; name: string; symbol: string; image: string | null; sourceLabel: string; priceEur: number | null; changePct: number | null; changeLabel: string; sparkline: number[]; fetchedAt: string | null; stale: boolean; error: string | null; accountName: string }[],
+  starredKeys: string[],
+  alerts: { quoteKey: string; watching?: boolean; enabled?: boolean; above?: number | null; below?: number | null }[],
+) {
+  const starred = new Set(starredKeys);
+  const priced = new Set(alerts.filter((alert) => alert.watching && alert.enabled !== false && (alert.above != null || alert.below != null)).map((alert) => alert.quoteKey));
+  const rows = new Map<string, Record<string, unknown>>();
+  for (const item of items) {
+    if (!item.quoteKey || !(item.quantity > 1e-12)) continue;
+    const current = rows.get(item.quoteKey);
+    if (current) {
+      const names = String(current.accounts || '');
+      if (item.accountName && !names.split(' · ').includes(item.accountName)) current.accounts = names ? `${names} · ${item.accountName}` : item.accountName;
+      continue;
+    }
+    rows.set(item.quoteKey, {
+      key: item.quoteKey,
+      kind: item.assetClass,
+      name: item.name,
+      symbol: item.symbol,
+      image: item.image,
+      sourceLabel: item.sourceLabel,
+      priceEur: item.priceEur,
+      changePct: item.changePct,
+      changeLabel: item.changeLabel,
+      sparkline: item.sparkline,
+      fetchedAt: item.fetchedAt,
+      stale: item.stale,
+      error: item.error,
+      held: true,
+      starred: starred.has(item.quoteKey),
+      alerted: priced.has(item.quoteKey),
+      accounts: item.accountName,
+    });
+  }
+  const loose = [...starred].filter((key) => !rows.has(key));
+  const quotes = loose.length ? await Quote.find({ key: { $in: loose } }) : [];
+  for (const quote of quotes) {
+    const fetchedAt = quote.fetchedAt ? new Date(quote.fetchedAt).toISOString() : null;
+    rows.set(quote.key, {
+      key: quote.key,
+      kind: quote.source === 'coingecko' ? 'crypto' : 'stock',
+      name: quote.name,
+      symbol: quote.symbol,
+      image: quote.image || null,
+      sourceLabel: sourceLabel(quote.source),
+      priceEur: quote.priceEur,
+      changePct: quote.changePct,
+      changeLabel: quote.changeLabel,
+      sparkline: quote.sparkline || [],
+      fetchedAt,
+      stale: !fetchedAt || Date.now() - new Date(fetchedAt).getTime() > STALE_MS,
+      error: quote.error || null,
+      held: false,
+      starred: true,
+      alerted: priced.has(quote.key),
+      accounts: '',
+    });
+  }
+  return [...rows.values()];
+}
+
+/** Estrella: seguir un activo a mano (sin posición). No toca posiciones ni avisos de precio. */
+export async function starQuote(userId: string, source: QuoteSource, externalId: string, on: boolean) {
+  if (!isQuoteId(source, externalId)) throw new HttpError(400, 'Esa cotización no es válida.');
+  const key = quoteKey(source, externalId);
+  if (!on) {
+    await Follow.deleteOne({ userId, quoteKey: key });
+    return { key, starred: false };
+  }
+  await Follow.updateOne({ userId, quoteKey: key }, { $setOnInsert: { userId, quoteKey: key } }, { upsert: true });
+  // Precio al momento si el activo aún no se cotizaba; si el proveedor no responde, la estrella queda igual.
+  if (!(await Quote.exists({ key }))) await followQuote(source, externalId).catch(() => undefined);
+  return { key, starred: true };
 }
 
 export async function signalsFor(userId: string, known?: Map<string, { quoteKey: string; above: number | null; below: number | null; aboveArmed: boolean; belowArmed: boolean; thresholdPct: number; watching?: boolean; enabled?: boolean }>) {

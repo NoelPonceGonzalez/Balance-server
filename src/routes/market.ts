@@ -8,7 +8,7 @@ import { authenticateToken, requireGate, type AuthRequest } from '../middleware/
 import { asyncRoute, HttpError } from '../http.js';
 import { asId, asMoney, asOptionalMoney, asText } from '../validate.js';
 import { instantInMadrid, isQuoteId, priceGrainNote, sharesForLump, type QuoteSource } from '../domain/market.js';
-import { attachQuote, checkAlerts, followQuote, marketFor, marketSkinMoves, priceAt, saveAlert, searchMarket, unlinkQuote } from '../services/market.js';
+import { attachQuote, checkAlerts, followQuote, marketFor, marketSkinMoves, priceAt, saveAlert, searchMarket, starQuote, unlinkQuote } from '../services/market.js';
 import { currencyBoard } from '../services/fx.js';
 import { itemStory } from '../services/story.js';
 import { rankForSkin, searchSkins, worthNear } from '../services/skins.js';
@@ -438,6 +438,17 @@ router.delete(
     await Alert.updateOne({ _id: alert._id, userId }, { $set: { watching: false, enabled: false } });
     if (alert.quoteKey) await Notification.deleteMany({ userId, quoteKey: alert.quoteKey });
     res.json({ ok: true });
+  }),
+);
+
+router.post(
+  '/star',
+  asyncRoute(async (req, res) => {
+    const userId = owner(req as AuthRequest);
+    const source = req.body?.source === 'yahoo' ? 'yahoo' : req.body?.source === 'coingecko' ? 'coingecko' : '';
+    const externalId = asText(req.body?.externalId, 'La cotización', 80);
+    if (!source) throw new HttpError(400, 'Esa cotización no es de un mercado.');
+    res.json(await starQuote(userId, source, externalId, req.body?.on !== false));
   }),
 );
 
