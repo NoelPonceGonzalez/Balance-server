@@ -7,7 +7,7 @@ import { Watch } from '../models/Watch.js';
 import { authenticateToken, requireGate, type AuthRequest } from '../middleware/auth.js';
 import { asyncRoute, HttpError } from '../http.js';
 import { asId, asMoney, asOptionalMoney, asText } from '../validate.js';
-import { instantInMadrid, isQuoteId, priceGrainNote, sharesForLump, type QuoteSource } from '../domain/market.js';
+import { instantInMadrid, isQuoteId, keptPct, priceGrainNote, sharesForLump, type QuoteSource } from '../domain/market.js';
 import { attachQuote, catalogIndex, checkAlerts, followQuote, marketFor, marketGroup, marketSkinMoves, priceAt, saveAlert, searchMarket, starQuote, unlinkQuote } from '../services/market.js';
 import { currencyBoard } from '../services/fx.js';
 import { itemStory } from '../services/story.js';
@@ -422,14 +422,19 @@ router.post(
     const above = asOptionalMoney(req.body?.above, 'El precio superior');
     const below = asOptionalMoney(req.body?.below, 'El precio inferior');
     // Aviso de variación porcentual configurado a mano (opcional): avisa aunque no lo tengas ni lo sigas.
-    const pct = req.body?.pct == null || req.body?.pct === '' ? 0 : asMoney(req.body.pct, 'El porcentaje', true);
-    if (pct !== 0 && (pct < 0.1 || pct > 100)) throw new HttpError(400, 'El porcentaje tiene que estar entre 0,1 % y 100 %.');
+    // Sin `pct` en la petición (cambiar solo los precios), el porcentaje que ya tenía el aviso se queda como
+    // estaba, con su origen: no se borra un aviso antiguo ni se marca como puesto a mano (D050).
+    const keepPct = req.body?.pct === undefined;
+    const key = `${source}:${externalId}`;
+    const current = keepPct ? await Alert.findOne({ userId, quoteKey: key }).select('thresholdPct watching') : null;
+    const pct = keepPct ? keptPct(current) : req.body?.pct == null || req.body?.pct === '' ? 0 : asMoney(req.body.pct, 'El porcentaje', true);
+    if (!keepPct && pct !== 0 && (pct < 0.1 || pct > 100)) throw new HttpError(400, 'El porcentaje tiene que estar entre 0,1 % y 100 %.');
     if (!(above != null && above > 0) && !(below != null && below > 0) && !(pct > 0)) {
       throw new HttpError(400, 'Pon un precio por encima, por debajo, un porcentaje, o varios.');
     }
     await followQuote(source, externalId);
-    await saveAlert(userId, `${source}:${externalId}`, {
-      byUser: true,
+    await saveAlert(userId, key, {
+      byUser: !keepPct,
       thresholdPct: pct,
       above: above != null && above > 0 ? above : null,
       below: below != null && below > 0 ? below : null,

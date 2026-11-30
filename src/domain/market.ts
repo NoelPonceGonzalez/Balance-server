@@ -250,6 +250,14 @@ export function evaluateBand(changePct: number | null, alert: BandAlert): { fire
   return { fire: changePct > 0 ? 'up' : 'down', armed: false };
 }
 
+/**
+ * Porcentaje que se conserva cuando `POST /listen` llega sin `pct` (cambiar solo los precios, Bloque F.2):
+ * el del aviso que ya escuchaba, tal cual. Un registro que no escuchaba (creado solo) no aporta el suyo.
+ */
+export function keptPct(current: { thresholdPct?: number | null; watching?: boolean | null } | null | undefined): number {
+  return current?.watching && (current.thresholdPct ?? 0) > 0 ? Number(current.thresholdPct) : 0;
+}
+
 export interface LevelAlert {
   direction: 'above' | 'below';
   target: number;

@@ -1155,7 +1155,7 @@ export async function starQuote(userId: string, source: QuoteSource, externalId:
   return { key, starred: true };
 }
 
-export async function signalsFor(userId: string, known?: Map<string, { quoteKey: string; above: number | null; below: number | null; aboveArmed: boolean; belowArmed: boolean; thresholdPct: number; watching?: boolean; enabled?: boolean }>) {
+export async function signalsFor(userId: string, known?: Map<string, { quoteKey: string; above: number | null; below: number | null; aboveArmed: boolean; belowArmed: boolean; thresholdPct: number; watching?: boolean; enabled?: boolean; pctSetByUser?: Date | null }>) {
   const alerts = known
     ? [...known.values()].filter((alert) => alert.watching && alert.enabled !== false)
     : await Alert.find({ userId, enabled: { $ne: false }, watching: true });
@@ -1180,6 +1180,12 @@ export async function signalsFor(userId: string, known?: Map<string, { quoteKey:
       note: crossed ? 'Ya ha cruzado. Sigue escuchando y vuelve a avisar cuando el precio salga y entre otra vez.' : `Escuchando${rules.length ? `: ${rules.join(' · ')}` : ''}.`,
       image: quote.image || null,
       quoteKey: alert.quoteKey,
+      // Solo lectura (Bloque F.2): el formulario enseña el porcentaje y su origen sin cambiarlo.
+      thresholdPct: alert.thresholdPct > 0 ? alert.thresholdPct : 0,
+      pctByUser: Boolean(alert.pctSetByUser),
+      changePct: quote.changePct ?? null,
+      changeLabel: quote.changeLabel || '',
+      fetchedAt: quote.fetchedAt ? new Date(quote.fetchedAt).toISOString() : null,
     }];
   });
   const listings = await purchasesFor(userId);
