@@ -10,6 +10,12 @@ const ExtraSchema = new mongoose.Schema(
     valueEur: { type: Number, required: true },
     costEur: { type: Number, default: null },
     notes: { type: String, default: '', maxlength: 500 },
+    // B012 (3.J): la ruta ya validaba y enviaba estos campos, pero el esquema no los tenía y Mongoose los descartaba
+    // al guardar (la foto, la fecha de compra y las dos opciones se perdían). No cambian el cálculo del patrimonio.
+    imageUrl: { type: String, default: '', maxlength: 500 },
+    boughtOn: { type: String, default: '' },
+    track: { type: Boolean, default: false },
+    counts: { type: Boolean, default: true },
   },
   { timestamps: true },
 );

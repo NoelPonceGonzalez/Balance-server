@@ -746,7 +746,7 @@ router.patch(
     if (!row) throw new HttpError(404, 'Ese gasto no está.');
     row.name = asText(body.name, 'El gasto', 80);
     row.amount = asMoney(body.amount, 'El importe');
-    row.paidBy = memberId(plan, body.paidBy, 'Quién lo ha pagado');
+    row.set('paidBy', memberId(plan, body.paidBy, 'Quién lo ha pagado'));
     row.paidByName = plan.members.find((item) => String(item.userId) === String(row.paidBy))?.name || row.paidByName || '';
     row.set('category', expenseKind(body.category));
     row.set('counts', countsInBudget(body.counts));

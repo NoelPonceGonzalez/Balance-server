@@ -172,7 +172,7 @@ async function eurPerForeignOn(currency: string, day: string): Promise<number | 
     rates?: Record<string, number>;
   };
   const foreign = data.rates?.[currency];
-  if (!(foreign > 0)) return null;
+  if (foreign == null || !(foreign > 0)) return null;
   return 1 / foreign;
 }
 
@@ -1061,7 +1061,7 @@ export async function marketFor(userId: string) {
     oil: tape('oil'),
     copper: tape('copper'),
     indices: tape('index'),
-    cs2: cs2Tape(holdings, names).map(({ hashName: _hash, paintIndex: _paint, ...rest }) => rest),
+    cs2: cs2Tape(holdings, names).map(withoutSkinIds),
     tf2: gameTape('tf2'),
     icons: {
       cs2: gameRows.find((row) => row.kind === 'cs2' && row.appIcon)?.appIcon || null,
@@ -1155,7 +1155,7 @@ export async function starQuote(userId: string, source: QuoteSource, externalId:
   return { key, starred: true };
 }
 
-export async function signalsFor(userId: string, known?: Map<string, { quoteKey: string; above: number | null; below: number | null; aboveArmed: boolean; belowArmed: boolean; thresholdPct: number; watching?: boolean; enabled?: boolean; pctSetByUser?: Date | null }>) {
+export async function signalsFor(userId: string, known?: Map<string, { quoteKey: string; above?: number | null; below?: number | null; aboveArmed: boolean; belowArmed: boolean; thresholdPct: number; watching?: boolean; enabled?: boolean; pctSetByUser?: Date | null }>) {
   const alerts = known
     ? [...known.values()].filter((alert) => alert.watching && alert.enabled !== false)
     : await Alert.find({ userId, enabled: { $ne: false }, watching: true });
@@ -1227,6 +1227,12 @@ async function skinMark(hash: string): Promise<string | null> {
     .catch(() => null);
   const abandoned = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500));
   return Promise.race([lookup, abandoned]);
+}
+
+/** Quita los identificadores internos de una skin antes de enviarla (las filas sin ellos salen igual). */
+function withoutSkinIds<T extends object>(row: T): Omit<T, 'hashName' | 'paintIndex'> {
+  const { hashName: _hash, paintIndex: _paint, ...rest } = row as T & { hashName?: unknown; paintIndex?: unknown };
+  return rest;
 }
 
 function cs2Tape(

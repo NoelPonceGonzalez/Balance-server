@@ -30,6 +30,7 @@ import {
   variationFromSnapshots,
   type AccountSnap,
   type AppliedEffects,
+  type PlanEvent,
   type Books,
   type HoldingSnap,
   type MovementDraft,
@@ -1343,7 +1344,7 @@ export async function forecastForPlan(
         paidDates: item.paidDates || [],
         direction: item.direction === 'in' ? 'in' as const : 'out' as const,
       })),
-      plannedExpenses: (plan.plannedExpenses || []).map((item) => {
+      plannedExpenses: (plan.plannedExpenses || []).map((item): PlanEvent => {
         const automatic = item.automatic === true || /^entrenador$/i.test(item.name || '');
         return {
           id: refId(item),
@@ -1354,7 +1355,7 @@ export async function forecastForPlan(
           automatic,
         };
       }).concat(outside.expenses),
-      incomes: (plan.incomes || []).map((item) => ({
+      incomes: (plan.incomes || []).map((item): PlanEvent => ({
         id: refId(item),
         name: item.name,
         amount: item.amount,

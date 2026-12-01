@@ -55,7 +55,17 @@ function owner(req: AuthRequest) {
   return req.userId as string;
 }
 
-async function readBuy(body: unknown, source: unknown, externalId: unknown) {
+/** Lote de compra tal como se guarda en `holding.buys` (B012: el modo queda tipado, no como texto libre). */
+interface BuyLot {
+  at: Date;
+  spentEur: number;
+  quantity: number;
+  unitPriceEur: number;
+  mode: 'manual' | 'market';
+  grain: string | null;
+}
+
+async function readBuy(body: unknown, source: unknown, externalId: unknown): Promise<BuyLot | null> {
   if (!body || typeof body !== 'object') return null;
   const buy = body as Record<string, unknown>;
   if (buy.at == null && buy.spentEur == null) return null;
@@ -66,10 +76,10 @@ async function readBuy(body: unknown, source: unknown, externalId: unknown) {
     throw new HttpError(400, error instanceof Error ? error.message : 'La fecha y la hora no son válidas.');
   }
   const spentEur = asMoney(buy.spentEur, 'Lo que costó');
-  const mode = buy.mode === 'manual' ? 'manual' : 'market';
+  const mode: BuyLot['mode'] = buy.mode === 'manual' ? 'manual' : 'market';
   if (mode === 'manual') {
     const quantity = asMoney(buy.quantity, 'Lo recibido');
-    return { at, spentEur, quantity, unitPriceEur: roundMoney(spentEur / quantity, 8), mode, grain: null as string | null };
+    return { at, spentEur, quantity, unitPriceEur: roundMoney(spentEur / quantity, 8), mode, grain: null };
   }
   const quoteSource = source === 'coingecko' || source === 'yahoo' ? source : '';
   const quoteId = typeof externalId === 'string' ? externalId : '';
@@ -203,7 +213,7 @@ router.patch(
       if (buy && funding === 'history') {
         holding.quantity = roundMoney(holding.quantity + buy.quantity, 8);
         holding.costBasis = roundMoney((holding.costBasis || 0) + buy.spentEur);
-        holding.buys = [...(holding.buys || []), buy];
+        holding.buys.push(buy);
       } else if (!buy && req.body?.quantity != null) holding.quantity = asMoney(req.body.quantity, 'La cantidad', true);
       if (req.body?.unitMarketValue !== undefined) {
         holding.unitMarketValue = asOptionalMoney(req.body.unitMarketValue, 'El precio manual');

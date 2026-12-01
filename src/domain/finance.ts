@@ -686,9 +686,7 @@ export interface SavingsPlanInput {
   savingsPaid?: string[];
   savingsSkipped?: string[];
   savingsAdjustments?: { date: string; amount: number; name?: string }[];
-  recurring: PlanRecurring[];
   intervals?: PlanInterval[];
-  plannedExpenses: PlanEvent[];
   incomes: PlanEvent[];
   scenarios?: PlanScenario[];
   /** Si viene informado, un fijo solo cuenta cuando la persona lo ha confirmado. */
@@ -1365,6 +1363,21 @@ export function previewPlan(
     onDay: balanceOn(next, today, trial.date),
     monthClose: balanceOn(next, today, monthEndIso(trial.date)),
   };
+}
+
+/** B012 (3.J): tipo de las porciones de resultado que ya devolvía `pnlSlices` (no estaba declarado). */
+export interface PnlSlice {
+  key: string;
+  label: string;
+  accountId: string;
+  eur: number | null;
+}
+
+/** B012 (3.J): porción del reparto del patrimonio, la forma que ya construían `allocationSlices` y `summarizeExtras`. */
+export interface AllocationSlice {
+  key: string;
+  label: string;
+  eur: number;
 }
 
 export function pnlSlices(accounts: AccountSnap[], holdings: HoldingSnap[]): PnlSlice[] {

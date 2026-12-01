@@ -18,7 +18,7 @@ function owner(req: AuthRequest) {
 }
 
 function readEntry(body: Record<string, unknown>) {
-  const direction = body.direction === 'out' ? 'out' : body.direction === 'in' ? 'in' : null;
+  const direction: 'in' | 'out' | null = body.direction === 'out' ? 'out' : body.direction === 'in' ? 'in' : null;
   if (!direction) throw new HttpError(400, 'El apunte tiene que entrar o salir.');
   return {
     name: asText(body.name, 'El concepto', 80),
