@@ -80,13 +80,30 @@ export function readLimitOrder(body: Record<string, unknown>): LimitOrderDraft {
   return { asset, spendEur, limitPrice, limitCurrency, holdingId };
 }
 
-const OPEN_ORDER_INDEX = 'open_order_unique';
+const OPEN_ORDER_INDEX = 'open_order_account_unique';
+/** Índice de 3.B sin la cuenta (D083). Se retira tras crear el nuevo: mientras convivan solo es más estricto. */
+const LEGACY_OPEN_ORDER_INDEX = 'open_order_unique';
+let legacyDropped: Promise<void> | null = null;
+
+async function orderIndexes(): Promise<void> {
+  await requireIndexes(LimitOrder, [OPEN_ORDER_INDEX]);
+  if (!legacyDropped) {
+    legacyDropped = (async () => {
+      const indexes = await LimitOrder.collection.indexes();
+      if (indexes.some((index) => index.name === LEGACY_OPEN_ORDER_INDEX)) await LimitOrder.collection.dropIndex(LEGACY_OPEN_ORDER_INDEX);
+    })().catch((error) => {
+      legacyDropped = null;
+      throw error;
+    });
+  }
+  await legacyDropped;
+}
 const ORDER_MOVEMENT_INDEX = 'limit_order_unique';
 
 function openOrderClash(error: unknown): boolean {
   if (!isDuplicateKeyError(error)) return false;
   const text = `${(error as { message?: string })?.message || ''} ${JSON.stringify((error as { keyPattern?: unknown })?.keyPattern || {})}`;
-  return text.includes(OPEN_ORDER_INDEX) || text.includes('limitCurrency');
+  return text.includes(OPEN_ORDER_INDEX) || text.includes(LEGACY_OPEN_ORDER_INDEX) || text.includes('limitCurrency');
 }
 
 export async function createLimitOrder(userId: string, body: Record<string, unknown>) {
@@ -98,7 +115,7 @@ export async function createLimitOrder(userId: string, body: Record<string, unkn
  * La comprobación de «ya está en espera» sin clave sigue sin ser atómica (B019, pendiente).
  */
 export async function createLimitOrderOnce(userId: string, draft: LimitOrderDraft, idem: IdempotencyRequest | null): Promise<Outcome<{ order: Record<string, unknown> }>> {
-  await requireIndexes(LimitOrder, [OPEN_ORDER_INDEX]);
+  await orderIndexes();
   try {
     return await placeOrder(userId, draft, idem);
   } catch (error) {
@@ -119,7 +136,7 @@ function placeOrder(userId: string, draft: LimitOrderDraft, idem: IdempotencyReq
     if (account.currency !== 'EUR' || holding.currency !== 'EUR') {
       throw new HttpError(400, 'La orden resta euros. La cuenta y la cripto tienen que estar en euros.');
     }
-    const duplicate = await LimitOrder.findOne({ userId, asset, spendEur, limitPrice, limitCurrency, status: 'open' }).session(session);
+    const duplicate = await LimitOrder.findOne({ userId, accountId: account._id, asset, spendEur, limitPrice, limitCurrency, status: 'open' }).session(session);
     if (duplicate) throw new HttpError(409, 'Esa orden ya está en espera.');
     const [order] = await LimitOrder.create(
       [

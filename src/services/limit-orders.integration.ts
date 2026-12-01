@@ -59,6 +59,94 @@ async function books(t: Trader) {
 const statusOf = async (id: string) => (await LimitOrder.findById(id).lean())!.status;
 const key = (label: string) => `orden-${label}-0123456789abcdef`;
 
+/** Otra cuenta (otro exchange) del mismo usuario, con su propio Bitcoin. */
+async function secondAccount(t: Trader, cash = 1000): Promise<Trader> {
+  const account = await Account.create({ userId: t.userId, name: 'Otro exchange', platform: 'Prueba 2', kind: 'exchange', tracking: 'positions', currency: 'EUR', balance: cash });
+  const holding = await Holding.create({ userId: t.userId, accountId: account._id, name: 'Bitcoin', assetClass: 'crypto', currency: 'EUR', quantity: 0, quoteId: 'bitcoin', symbol: 'BTC' });
+  return { userId: t.userId, accountId: String(account._id), holdingId: String(holding._id) };
+}
+
+const isConflict = (error: { status?: number; message?: string }) => error.status === 409 && /ya está en espera/.test(error.message || '');
+
+// Va primero: la retirada del índice antiguo ocurre una vez por proceso, al primer uso.
+describe('órdenes límite: duplicados por cuenta de origen (D084)', () => {
+  before(async () => clearTestDatabase());
+  beforeEach(async () => clearTestDatabase());
+
+  it('migración: con el índice antiguo (sin cuenta) presente, se crea el nuevo, se retira el antiguo y conviven cuentas distintas', async () => {
+    await LimitOrder.collection.createIndex(
+      { userId: 1, asset: 1, spendEur: 1, limitPrice: 1, limitCurrency: 1 },
+      { unique: true, name: 'open_order_unique', partialFilterExpression: { status: 'open' } },
+    );
+    const t = await trader();
+    const other = await secondAccount(t);
+    await place(t, 100);
+    await place(other, 100);
+    const indexes = await LimitOrder.collection.indexes();
+    assert.ok(indexes.some((index) => index.name === 'open_order_account_unique' && index.unique === true));
+    assert.ok(!indexes.some((index) => index.name === 'open_order_unique'));
+    assert.equal(await LimitOrder.countDocuments({ userId: t.userId, status: 'open' }), 2);
+  });
+
+  it('órdenes idénticas en cuentas distintas conviven y cada una se ejecuta contra su cuenta', async () => {
+    const t = await trader();
+    const other = await secondAccount(t);
+    const first = await place(t, 100);
+    const second = await place(other, 100);
+    await market(49000);
+    await orders.checkLimitOrders(t.userId);
+    for (const [who, id] of [[t, first], [other, second]] as const) {
+      const order = await LimitOrder.findById(id).lean();
+      assert.equal(order!.status, 'filled');
+      assert.equal(String(order!.accountId), who.accountId);
+      const movement = await Movement.findById(order!.movementId).lean();
+      assert.equal(String(movement!.accountId), who.accountId);
+      assert.equal(String(movement!.limitOrderId), id);
+      assert.equal((await Account.findById(who.accountId).lean())!.balance, 900);
+      assert.equal((await Holding.findById(who.holdingId).lean())!.quantity, 0.002);
+    }
+    assert.equal(await Movement.countDocuments({ userId: t.userId }), 2);
+  });
+
+  it('en la misma cuenta, una orden igual abierta sigue rechazándose; tras cancelarla se puede volver a crear', async () => {
+    const t = await trader();
+    const id = await place(t, 100);
+    await assert.rejects(() => orders.createLimitOrderOnce(t.userId, draft(t, 100), null), isConflict);
+    assert.equal(await LimitOrder.countDocuments({ userId: t.userId, status: 'open' }), 1);
+    // Distinta en importe o en precio: otra orden, como siempre.
+    await place(t, 100, 49000);
+    await place(t, 150);
+    await orders.cancelLimitOrder(t.userId, id);
+    await place(t, 100);
+    assert.equal(await LimitOrder.countDocuments({ userId: t.userId, status: 'open' }), 3);
+  });
+
+  it('altas simultáneas en dos cuentas: exactamente una por cuenta, el resto 409', async () => {
+    const t = await trader();
+    const other = await secondAccount(t);
+    const results = await Promise.allSettled([
+      ...Array.from({ length: 6 }, () => orders.createLimitOrderOnce(t.userId, draft(t, 100), null)),
+      ...Array.from({ length: 6 }, () => orders.createLimitOrderOnce(other.userId, draft(other, 100), null)),
+    ]);
+    assert.equal(results.filter((result) => result.status === 'fulfilled').length, 2);
+    for (const result of results) if (result.status === 'rejected') assert.ok(isConflict(result.reason));
+    assert.equal(await LimitOrder.countDocuments({ accountId: t.accountId, status: 'open' }), 1);
+    assert.equal(await LimitOrder.countDocuments({ accountId: other.accountId, status: 'open' }), 1);
+  });
+
+  it('aislamiento: órdenes idénticas de dos usuarios conviven; nadie crea ni cancela en la cuenta de otro', async () => {
+    const ana = await trader();
+    const luis = await trader();
+    const anaOrder = await place(ana, 100);
+    await place(luis, 100);
+    await assert.rejects(() => orders.createLimitOrderOnce(luis.userId, draft(ana, 100), null), (error: { status?: number }) => error.status === 404);
+    await assert.rejects(() => orders.cancelLimitOrder(luis.userId, anaOrder), (error: { status?: number }) => error.status === 404);
+    assert.equal(await LimitOrder.countDocuments({ userId: ana.userId, status: 'open' }), 1);
+    assert.equal(await LimitOrder.countDocuments({ userId: luis.userId, status: 'open' }), 1);
+    assert.equal(await statusOf(anaOrder), 'open');
+  });
+});
+
 describe('órdenes límite: ejecución única y atómica (RF1, B019)', () => {
   before(async () => clearTestDatabase());
   beforeEach(async () => clearTestDatabase());
@@ -304,6 +392,7 @@ describe('órdenes límite: ejecución única y atómica (RF1, B019)', () => {
     await Movement.create({ userId: t.userId, type: 'expense', date: '2026-11-20', amount: 1, currency: 'EUR', accountId: t.accountId });
     await Movement.create({ userId: t.userId, type: 'expense', date: '2026-11-20', amount: 1, currency: 'EUR', accountId: t.accountId });
     const indexes = await LimitOrder.collection.indexes();
-    assert.ok(indexes.some((index) => index.name === 'open_order_unique' && index.unique === true));
+    assert.ok(indexes.some((index) => index.name === 'open_order_account_unique' && index.unique === true));
+    assert.ok(!indexes.some((index) => index.name === 'open_order_unique'));
   });
 });
