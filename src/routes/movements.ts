@@ -3,7 +3,7 @@ import { Movement } from '../models/Movement.js';
 import { authenticateToken, requireGate, type AuthRequest } from '../middleware/auth.js';
 import { asyncRoute, HttpError } from '../http.js';
 import { asDay, asId, asMoney, asOptionalMoney, asText, asTicker, asType } from '../validate.js';
-import { createMovementOnce, deleteMovementOnce, updateMovementOnce, type MovementInput } from '../services/ledger.js';
+import { createMovementOnce, createSwapOnce, deleteMovementOnce, updateMovementOnce, type MovementInput } from '../services/ledger.js';
 import { idempotencyOf, sendOutcome } from '../services/idempotency.js';
 import { syncInvestPlans } from '../services/invest-watch.js';
 
@@ -99,6 +99,20 @@ router.post(
     const input = readInput(req.body || {});
     const outcome = await createMovementOnce(userId, input, idempotencyOf(req, 'POST /api/movements', intentOf(input)));
     // También en un reintento: si el primer intento se cortó antes de esto, aquí se completa (es idempotente).
+    await syncInvestPlans(userId);
+    sendOutcome(res, outcome);
+  }),
+);
+
+/** Cambio (venta + compra en la misma cuenta) atómico: o se guardan las dos patas o ninguna (B020). */
+router.post(
+  '/swap',
+  asyncRoute(async (req, res) => {
+    const userId = owner(req as AuthRequest);
+    const body = (req.body || {}) as Record<string, unknown>;
+    const sell = readInput((body.sell || {}) as Record<string, unknown>);
+    const buy = readInput((body.buy || {}) as Record<string, unknown>);
+    const outcome = await createSwapOnce(userId, sell, buy, idempotencyOf(req, 'POST /api/movements/swap', { sell: intentOf(sell), buy: intentOf(buy) }));
     await syncInvestPlans(userId);
     sendOutcome(res, outcome);
   }),

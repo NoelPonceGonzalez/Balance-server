@@ -275,10 +275,50 @@ export async function updateMovement(userId: string, id: string, input: Movement
   return (await updateMovementOnce(userId, id, input, null)).body;
 }
 
+const LIMIT_MOVE_LOCKED =
+  'Esta compra la apuntó una orden límite: no se puede borrar ni cambiar de tipo, cuenta o pieza. Se puede corregir el importe, la cantidad, la fecha o el texto.';
+
+/** Mismo valor guardado: ObjectId, cadena o vacío. */
+function sameRef(stored: unknown, next: unknown): boolean {
+  const a = stored == null || stored === '' ? '' : String(stored);
+  const b = next == null || next === '' ? '' : String(next);
+  return a === b;
+}
+
+/**
+ * 3.B (D083): el movimiento de una orden límite ejecutada es su ejecución. Cambiar qué es (tipo, cuentas, piezas,
+ * si mueve el saldo) dejaría la orden «ejecutada» con una compra que ya no es la suya; borrarlo, sin compra.
+ */
+function assertLimitMoveEdit(current: { limitOrderId?: unknown; type: string; accountId: unknown; counterAccountId?: unknown; holdingId?: unknown; counterHoldingId?: unknown; applyToBalances?: boolean | null }, input: MovementInput) {
+  if (!current.limitOrderId) return;
+  const same =
+    current.type === input.type &&
+    sameRef(current.accountId, input.accountId) &&
+    sameRef(current.counterAccountId, input.counterAccountId) &&
+    sameRef(current.holdingId, input.holdingId) &&
+    sameRef(current.counterHoldingId, input.counterHoldingId) &&
+    (current.applyToBalances !== false) === input.applyToBalances;
+  if (!same) throw new HttpError(409, LIMIT_MOVE_LOCKED, 'limit_order_movement');
+}
+
+/**
+ * B020: al editar no se puede llevar un movimiento a una cuenta archivada (el alta tampoco lo permite).
+ * Sí se puede seguir editando el de una cuenta que ya era suya aunque ahora esté archivada.
+ */
+async function assertNoNewArchived(session: Session, userId: string, current: { accountId: unknown; counterAccountId?: unknown }, input: MovementInput) {
+  const own = new Set([current.accountId, current.counterAccountId].filter((value) => value != null && value !== '').map(String));
+  const wanted = [input.accountId, input.counterAccountId].filter((value): value is string => Boolean(value) && !own.has(String(value)));
+  if (!wanted.length) return;
+  const archived = await Account.countDocuments({ _id: { $in: wanted }, userId, archived: true }).session(session);
+  if (archived > 0) throw new HttpError(400, 'Esa cuenta está archivada. Para apuntar en ella, recupérala primero.');
+}
+
 export async function updateMovementOnce(userId: string, id: string, input: MovementInput, idem: IdempotencyRequest | null): Promise<Outcome<SavedMovement>> {
   const saved = await idempotentTransaction(userId, idem, 200, async (session): Promise<SavedMovement> => {
     const current = await Movement.findOne({ _id: id, userId }).session(session);
     if (!current) throw new HttpError(404, 'Ese movimiento no existe.');
+    assertLimitMoveEdit(current, input);
+    await assertNoNewArchived(session, userId, current, input);
     const books = await loadBooks(userId, session, true);
     const reverted = revertEffects(books, readEffects(current.effects));
     if ('error' in reverted) throw new HttpError(400, reverted.error);
@@ -306,6 +346,24 @@ export async function updateMovementOnce(userId: string, id: string, input: Move
   return saved;
 }
 
+export type SavedSwap = { sell: SavedMovement; buy: SavedMovement };
+
+/**
+ * B020: «cambio» de una pieza por otra en la misma cuenta = venta + compra en UNA transacción.
+ * Antes eran dos peticiones: si la compra fallaba, quedaba solo la venta. Cada pata usa las reglas del alta normal.
+ */
+export async function createSwapOnce(userId: string, sell: MovementInput, buy: MovementInput, idem: IdempotencyRequest | null): Promise<Outcome<SavedSwap>> {
+  if (sell.type !== 'sell' || buy.type !== 'buy') throw new HttpError(400, 'Un cambio es una venta y una compra.');
+  if (sell.accountId !== buy.accountId) throw new HttpError(400, 'Las dos piezas del cambio tienen que estar en la misma cuenta.');
+  const saved = await idempotentTransaction(userId, idem, 201, async (session): Promise<SavedSwap> => {
+    const sold = await insertMovement(session, userId, sell);
+    const bought = await insertMovement(session, userId, buy);
+    return { sell: sold, buy: bought };
+  });
+  await recordSnapshot(userId);
+  return saved;
+}
+
 export async function deleteMovement(userId: string, id: string) {
   await deleteMovementOnce(userId, id, null);
 }
@@ -314,6 +372,7 @@ export async function deleteMovementOnce(userId: string, id: string, idem: Idemp
   const done = await idempotentTransaction(userId, idem, 200, async (session): Promise<{ ok: true }> => {
     const current = await Movement.findOne({ _id: id, userId }).session(session);
     if (!current) throw new HttpError(404, 'Ese movimiento no existe.');
+    if (current.limitOrderId) throw new HttpError(409, LIMIT_MOVE_LOCKED, 'limit_order_movement');
     const books = await loadBooks(userId, session, true);
     const reverted = revertEffects(books, readEffects(current.effects));
     if ('error' in reverted) throw new HttpError(400, reverted.error);
