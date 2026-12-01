@@ -368,7 +368,11 @@ export async function correctBalanceInSession(session: Session, userId: string, 
   const currency = String(account.currency || 'EUR').toUpperCase();
   const delta = roundMoney(target - account.balance);
   if (!FIAT_BALANCE.has(currency) || Math.abs(delta) < 0.005) {
-    await Account.updateOne({ _id: accountId, userId }, { $set: { balance: target, balanceUpdatedAt: new Date() } }).session(session);
+    const now = new Date();
+    const trace = !FIAT_BALANCE.has(currency) && target !== account.balance
+      ? { $push: { balanceCorrections: { at: now, from: account.balance, to: target, currency, eurPerUnit: account.eurPerUnit ?? null } } }
+      : {};
+    await Account.updateOne({ _id: accountId, userId }, { $set: { balance: target, balanceUpdatedAt: now }, ...trace }).session(session);
     return { movementId: null, balance: target };
   }
   const saved = await insertMovement(
@@ -417,18 +421,39 @@ export async function deleteMovement(userId: string, id: string) {
 
 export async function deleteMovementOnce(userId: string, id: string, idem: IdempotencyRequest | null): Promise<Outcome<{ ok: true }>> {
   const done = await idempotentTransaction(userId, idem, 200, async (session): Promise<{ ok: true }> => {
-    const current = await Movement.findOne({ _id: id, userId }).session(session);
-    if (!current) throw new HttpError(404, 'Ese movimiento no existe.');
-    if (current.limitOrderId) throw new HttpError(409, LIMIT_MOVE_LOCKED, 'limit_order_movement');
-    const books = await loadBooks(userId, session, true);
-    const reverted = revertEffects(books, readEffects(current.effects));
-    if ('error' in reverted) throw new HttpError(400, reverted.error);
-    await persistBooks(userId, books, reverted, session);
-    await current.deleteOne({ session });
+    await removeMovementInSession(session, userId, id);
     return { ok: true };
   });
   await recordSnapshot(userId);
   return done;
+}
+
+export type RemovedMovement = { id: string; type: string; date: string; amount: number; currency: string; quantity: number | null; accountId: string; holdingId: string | null };
+
+/**
+ * Deshace los efectos de un movimiento (saldo y pieza) y lo quita del libro, dentro de la transacción del llamante.
+ * El de una orden límite solo se quita desde `undoLimitExecution` (`forLimitOrder`), nunca con el borrado normal.
+ * Si después hubo operaciones que lo impiden (p. ej. ya se vendió lo comprado), falla con una explicación.
+ */
+export async function removeMovementInSession(session: Session, userId: string, id: string, forLimitOrder: string | null = null): Promise<RemovedMovement> {
+  const current = await Movement.findOne({ _id: id, userId }).session(session);
+  if (!current) throw new HttpError(404, 'Ese movimiento no existe.');
+  if (current.limitOrderId && String(current.limitOrderId) !== forLimitOrder) throw new HttpError(409, LIMIT_MOVE_LOCKED, 'limit_order_movement');
+  const books = await loadBooks(userId, session, true);
+  const reverted = revertEffects(books, readEffects(current.effects));
+  if ('error' in reverted) throw new HttpError(400, reverted.error, 'revert_blocked');
+  await persistBooks(userId, books, reverted, session);
+  await current.deleteOne({ session });
+  return {
+    id,
+    type: current.type,
+    date: current.date,
+    amount: current.amount,
+    currency: current.currency,
+    quantity: current.quantity ?? null,
+    accountId: String(current.accountId),
+    holdingId: current.holdingId ? String(current.holdingId) : null,
+  };
 }
 
 const PART_GROUP: Record<string, string> = {

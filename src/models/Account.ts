@@ -15,6 +15,12 @@ const AccountSchema = new mongoose.Schema(
     archived: { type: Boolean, default: false },
     /** Apartados que la persona ha activado aunque aún estén vacíos. */
     sections: { type: [String], default: [] },
+    // B030 (2): correcciones de saldo en monedas no fiat. No entran en el libro (la renta las leería como cripto);
+    // aquí queda la traza: cuándo, de cuánto a cuánto, moneda y cambio de referencia.
+    balanceCorrections: {
+      type: [{ at: { type: Date, required: true }, from: Number, to: Number, currency: String, eurPerUnit: Number, _id: false }],
+      default: [],
+    },
     balanceUpdatedAt: { type: Date, default: () => new Date() },
   },
   { timestamps: true },

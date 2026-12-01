@@ -9,7 +9,7 @@ import { Notification } from '../models/Notification.js';
 import { Quote } from '../models/Quote.js';
 import { User } from '../models/User.js';
 import { asId, asMoney } from '../validate.js';
-import { insertMovement, recordSnapshot } from './ledger.js';
+import { insertMovement, recordSnapshot, removeMovementInSession } from './ledger.js';
 import { idempotentTransaction, type IdempotencyRequest, type Outcome } from './idempotency.js';
 import { isDuplicateKeyError } from '../domain/idempotency.js';
 import { requireIndexes } from './required-indexes.js';
@@ -251,6 +251,44 @@ export async function executeLimitOrder(orderId: string, priceEur: number, quant
     console.error('orden límite (después de apuntar)', error instanceof Error ? error.message : error);
   }
   return 'filled';
+}
+
+/**
+ * Deshacer una ejecución (decisión del propietario, 3.B → etapa 03). Balance no ejecuta órdenes reales: si la compra
+ * apuntada no ocurrió, se deshace entera en una transacción: el movimiento sale del libro (saldo y pieza vuelven),
+ * la orden queda `reverted` con la traza de lo deshecho y nunca se reactiva. Si después se vendió o movió lo
+ * comprado y no se puede deshacer sin descuadrar, se rechaza con la explicación. Deshacer dos veces devuelve la orden.
+ */
+export async function undoLimitExecution(userId: string, id: string, idem: IdempotencyRequest | null): Promise<Outcome<{ order: Record<string, unknown> }>> {
+  const orderId = asId(id, 'La orden') as string;
+  const outcome = await idempotentTransaction(userId, idem, 200, async (session) => {
+    const order = await LimitOrder.findOne({ _id: orderId, userId }).session(session);
+    if (!order) throw new HttpError(404, 'Esa orden no está.');
+    if (order.status === 'reverted') return { order: order.toObject() as Record<string, unknown> };
+    if (order.status !== 'filled' || !order.movementId) throw new HttpError(409, 'Solo se puede deshacer una orden ya ejecutada.', 'not_filled');
+    let removed;
+    try {
+      removed = await removeMovementInSession(session, userId, order.movementId, orderId);
+    } catch (error) {
+      if (error instanceof HttpError && error.code === 'revert_blocked') {
+        throw new HttpError(409, `No se puede deshacer: lo comprado ya se ha usado después (${error.message.replace(/\.$/, '')}). Deshaz antes esas operaciones.`, 'revert_blocked');
+      }
+      throw error;
+    }
+    const now = new Date();
+    const closed = await LimitOrder.findOneAndUpdate(
+      { _id: orderId, userId, status: 'filled' },
+      { $set: { status: 'reverted', revertedAt: now, reversal: { ...removed, at: now.toISOString() } } },
+      { new: true, session },
+    );
+    if (!closed) throw new Error('La orden cambió mientras se deshacía.');
+    return { order: closed.toObject() as Record<string, unknown> };
+  });
+  if (!outcome.replayed) {
+    await recordSnapshot(userId);
+    await syncInvestPlans(userId);
+  }
+  return outcome;
 }
 
 async function fillOne(orderId: string, priceEur: number, quantity: number) {

@@ -9,12 +9,16 @@ const LimitOrderSchema = new mongoose.Schema(
     limitCurrency: { type: String, enum: ['USD', 'EUR'], required: true },
     accountId: { type: mongoose.Schema.Types.ObjectId, ref: 'PatAccount', required: true },
     holdingId: { type: mongoose.Schema.Types.ObjectId, ref: 'PatHolding', required: true },
-    status: { type: String, enum: ['open', 'filling', 'filled', 'cancelled'], default: 'open', index: true },
+    // `reverted`: ejecución deshecha a petición del usuario. Es final: la orden no vuelve a vigilarse.
+    status: { type: String, enum: ['open', 'filling', 'filled', 'cancelled', 'reverted'], default: 'open', index: true },
     movementId: { type: String, default: '' },
     filledAt: { type: Date, default: null },
     fillPriceEur: { type: Number, default: null },
     quantity: { type: Number, default: null },
     cancelledAt: { type: Date, default: null },
+    revertedAt: { type: Date, default: null },
+    // Traza de la compra que se deshizo (el movimiento sale del libro; aquí queda qué era).
+    reversal: { type: mongoose.Schema.Types.Mixed, default: null },
   },
   { timestamps: true },
 );

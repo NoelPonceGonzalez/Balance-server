@@ -23,6 +23,11 @@ const HoldingSchema = new mongoose.Schema(
     change24hPct: { type: Number, default: null },
     quoteImage: { type: String, default: null },
     costBasis: { type: Number, default: null },
+    // Correcciones a mano de cantidad o coste (no son operaciones ni lotes fiscales): quedan aquí para la traza.
+    corrections: {
+      type: [{ at: { type: Date, required: true }, quantityFrom: Number, quantityTo: Number, costFrom: Number, costTo: Number, _id: false }],
+      default: [],
+    },
     eurPerUnit: { type: Number, default: null },
     notes: { type: String, default: '', maxlength: 2000 },
     buys: {

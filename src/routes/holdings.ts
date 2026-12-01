@@ -12,6 +12,40 @@ import { refreshSkinHoldings } from '../services/skins.js';
 import { isSkinMarketName, skinBaseName } from '../domain/skins.js';
 import { instantInMadrid, isQuoteId, sharesForLump, type QuoteSource } from '../domain/market.js';
 import { idempotencyOf, idempotentTransaction, sendOutcome } from '../services/idempotency.js';
+import { insertMovement } from '../services/ledger.js';
+import { Movement } from '../models/Movement.js';
+import { LimitOrder } from '../models/LimitOrder.js';
+import type mongoose from 'mongoose';
+
+/**
+ * RF4 / B030 (1): de dónde sale el dinero de un lote. Sin indicarlo, `history` (como siempre: registrar un lote o
+ * una posición que ya existía; no toca el efectivo). `cash`: compra real con el efectivo de la cuenta (libro: `buy`).
+ * `new`: compra con dinero nuevo (libro: `deposit` + `buy`, cuenta como aportación). Nunca se convierte un lote
+ * histórico en compra sin pedirlo.
+ */
+type Funding = 'history' | 'cash' | 'new';
+function readFunding(body: unknown): Funding {
+  const raw = body && typeof body === 'object' ? (body as Record<string, unknown>).funding : undefined;
+  if (raw == null || raw === '' || raw === 'history') return 'history';
+  if (raw === 'cash' || raw === 'new') return raw;
+  throw new HttpError(400, 'El origen del dinero tiene que ser history, cash o new.');
+}
+
+const madridDay = (at: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid' }).format(at);
+
+/** Compra real (con efectivo o con dinero nuevo) en la transacción del llamante, por el libro. */
+async function buyThroughLedger(
+  session: mongoose.ClientSession,
+  userId: string,
+  holding: { _id: unknown; accountId: unknown; name: string; currency: string },
+  buy: { at: Date; spentEur: number; quantity: number },
+  funding: 'cash' | 'new',
+) {
+  if (String(holding.currency).toUpperCase() !== 'EUR') throw new HttpError(400, 'Para comprar con efectivo, la pieza y la cuenta tienen que estar en euros.');
+  const base = { date: madridDay(buy.at), currency: 'EUR', category: '', accountId: String(holding.accountId), applyToBalances: true, confirmDuplicate: true };
+  if (funding === 'new') await insertMovement(session, userId, { ...base, type: 'deposit', amount: buy.spentEur, description: `Aportación para ${holding.name}`.slice(0, 500) });
+  await insertMovement(session, userId, { ...base, type: 'buy', amount: buy.spentEur, description: `Compra de ${holding.name}`.slice(0, 500), holdingId: String(holding._id), quantity: buy.quantity });
+}
 
 const router = Router();
 router.use(authenticateToken);
@@ -69,6 +103,8 @@ router.post(
     if (!account) throw new HttpError(404, 'La cuenta no existe.');
     const currency = asCurrency(req.body?.currency || account.currency);
     const buy = await readBuy(req.body?.buy, req.body?.quoteSource, req.body?.quoteId);
+    const funding = buy ? readFunding(req.body?.buy) : 'history';
+    const lot = buy && funding === 'history' ? buy : null;
     const unitMarket = asOptionalMoney(req.body?.unitMarketValue, 'El precio manual');
     const source = req.body?.quoteSource;
     const externalId = typeof req.body?.quoteId === 'string' ? req.body.quoteId : '';
@@ -89,11 +125,11 @@ router.post(
       symbol: asText(req.body?.symbol, 'El símbolo', 20, false).toUpperCase(),
       assetClass: asClass(req.body?.assetClass),
       currency,
-      quantity: buy ? buy.quantity : asMoney(req.body?.quantity, 'La cantidad', true),
+      quantity: lot ? lot.quantity : buy ? 0 : asMoney(req.body?.quantity, 'La cantidad', true),
       unitMarketValue: unitMarket,
       valuedAt: unitMarket == null ? null : new Date(),
-      costBasis: buy ? buy.spentEur : asOptionalMoney(req.body?.costBasis, 'El coste de adquisición'),
-      buys: buy ? [buy] : [],
+      costBasis: lot ? lot.spentEur : buy ? null : asOptionalMoney(req.body?.costBasis, 'El coste de adquisición'),
+      buys: lot ? [lot] : [],
       eurPerUnit: asRate(req.body?.eurPerUnit, currency),
       notes: asText(req.body?.notes, 'Las notas', 2000, false),
       section: asSection(req.body?.section),
@@ -105,6 +141,7 @@ router.post(
       const owned = await Account.findOne({ _id: accountId, userId, archived: { $ne: true } }).session(session);
       if (!owned) throw new HttpError(404, 'La cuenta no existe.');
       const [created] = await Holding.create([draft], { session });
+      if (buy && funding !== 'history') await buyThroughLedger(session, userId, created, buy, funding);
       return { holdingId: String(created._id) };
     });
     const holding = { _id: outcome.body.holdingId, assetClass: draft.assetClass };
@@ -139,6 +176,7 @@ router.patch(
     if (!before) throw new HttpError(404, 'Ese activo no existe.');
     // Fuera de la transacción: el precio histórico de un lote se consulta a la red.
     const buy = await readBuy(req.body?.buy, req.body?.quoteSource || before.quoteSource, req.body?.quoteId || before.quoteId);
+    const funding = buy ? readFunding(req.body?.buy) : 'history';
     // Con clave (B027): un lote (`buy`) suma; repetirlo tras perder la respuesta ya no lo apunta dos veces.
     const outcome = await idempotentTransaction(userId, idempotencyOf(req, `PATCH /api/holdings/${id}`, req.body || {}), 200, async (session) => {
       const holding = await Holding.findOne({ _id: id, userId }).session(session);
@@ -160,11 +198,13 @@ router.patch(
       if (req.body?.assetClass != null) holding.assetClass = asClass(req.body.assetClass);
       if (req.body?.section != null) holding.section = asSection(req.body.section);
       if (req.body?.currency != null) holding.currency = asCurrency(req.body.currency);
-      if (buy) {
+      const quantityFrom = holding.quantity;
+      const costFrom = holding.costBasis ?? null;
+      if (buy && funding === 'history') {
         holding.quantity = roundMoney(holding.quantity + buy.quantity, 8);
         holding.costBasis = roundMoney((holding.costBasis || 0) + buy.spentEur);
         holding.buys = [...(holding.buys || []), buy];
-      } else if (req.body?.quantity != null) holding.quantity = asMoney(req.body.quantity, 'La cantidad', true);
+      } else if (!buy && req.body?.quantity != null) holding.quantity = asMoney(req.body.quantity, 'La cantidad', true);
       if (req.body?.unitMarketValue !== undefined) {
         holding.unitMarketValue = asOptionalMoney(req.body.unitMarketValue, 'El precio manual');
         holding.valuedAt = holding.unitMarketValue == null ? null : new Date();
@@ -189,7 +229,12 @@ router.patch(
         holding.quoteKey = null;
         holding.followMarket = true;
       }
+      // B030 (3): corregir a mano cantidad o coste no es una operación: queda en `corrections`, no en `buys`.
+      if (!buy && (holding.quantity !== quantityFrom || (holding.costBasis ?? null) !== costFrom)) {
+        holding.corrections.push({ at: new Date(), quantityFrom, quantityTo: holding.quantity, costFrom, costTo: holding.costBasis ?? null });
+      }
       await holding.save({ session });
+      if (buy && funding !== 'history') await buyThroughLedger(session, userId, holding, buy, funding);
       return { holdingId: String(holding._id), assetClass: holding.assetClass };
     });
     await recordSnapshot(userId);
@@ -209,7 +254,16 @@ router.delete(
   '/:id',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const deleted = await Holding.findOneAndDelete({ _id: asId(req.params.id, 'El activo'), userId });
+    const id = asId(req.params.id, 'El activo') as string;
+    // B030 (4): una pieza con movimientos u órdenes es parte del historial; borrarla impediría deshacerlos.
+    const [moves, orders] = await Promise.all([
+      Movement.countDocuments({ userId, $or: [{ holdingId: id }, { counterHoldingId: id }] }),
+      LimitOrder.countDocuments({ userId, holdingId: id, status: { $in: ['open', 'filling', 'filled'] } }),
+    ]);
+    if (moves || orders) {
+      throw new HttpError(409, 'Esta pieza tiene movimientos u órdenes. Para quitarla, déjala a cero con una venta o «Sacar»; así se conserva el historial.', 'holding_in_use');
+    }
+    const deleted = await Holding.findOneAndDelete({ _id: id, userId });
     if (!deleted) throw new HttpError(404, 'Ese activo no existe.');
     await recordSnapshot(userId);
     await syncInvestPlans(userId);
