@@ -16,6 +16,7 @@ import marketRoutes from './routes/market.js';
 import extraRoutes from './routes/extras.js';
 import walletRoutes from './routes/wallets.js';
 import limitRoutes from './routes/limits.js';
+import reconciliationRoutes from './routes/reconciliation.js';
 import { startMarketLoop } from './services/market.js';
 import { startReminderLoop } from './services/plan-reminders.js';
 import { startSkinportFeed } from './services/skinport-feed.js';
@@ -63,6 +64,7 @@ app.use('/api/market', marketRoutes);
 app.use('/api/extras', extraRoutes);
 app.use('/api/wallets', walletRoutes);
 app.use('/api/limits', limitRoutes);
+app.use('/api/reconciliation', reconciliationRoutes);
 
 const clientDist = process.env.CLIENT_DIST?.trim();
 if (clientDist && fs.existsSync(clientDist)) {
