@@ -220,7 +220,24 @@ export async function createMovement(userId: string, input: MovementInput): Prom
  * el resultado guardado en lugar de apuntarla otra vez; el registro de la clave va en la misma transacción.
  */
 export async function createMovementOnce(userId: string, input: MovementInput, idem: IdempotencyRequest | null): Promise<Outcome<SavedMovement>> {
-  const saved = await idempotentTransaction(userId, idem, 201, async (session): Promise<SavedMovement> => {
+  const saved = await idempotentTransaction(userId, idem, 201, (session) => insertMovement(session, userId, input));
+  await recordSnapshot(userId);
+  return saved;
+}
+
+/** De dónde viene un movimiento. Una orden límite ejecutada lleva su orden: como mucho un movimiento por orden (RF1). */
+export type MovementOrigin = { source: 'manual' } | { source: 'limit'; limitOrderId: string };
+
+/**
+ * Alta dentro de una transacción ya abierta (la del llamante). Mismas reglas y mismos cálculos que el alta normal;
+ * la usa la ejecución de órdenes límite para que movimiento, saldo, posición y estado de la orden vayan juntos.
+ */
+export async function insertMovement(
+  session: Session,
+  userId: string,
+  input: MovementInput,
+  origin: MovementOrigin = { source: 'manual' },
+): Promise<SavedMovement> {
     const books = await loadBooks(userId, session);
     assertCurrency(books, input);
     const fingerprint = movementFingerprint({
@@ -245,16 +262,13 @@ export async function createMovementOnce(userId: string, input: MovementInput, i
           ...input,
           currency: input.currency.toUpperCase(),
           fingerprint,
-          source: 'manual',
+          ...origin,
           effects: applied.effects,
         },
       ],
       { session },
     );
     return { id: String(doc._id), warning: applied.effects.warning || null };
-  });
-  await recordSnapshot(userId);
-  return saved;
 }
 
 export async function updateMovement(userId: string, id: string, input: MovementInput): Promise<SavedMovement> {

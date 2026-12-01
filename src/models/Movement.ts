@@ -24,11 +24,18 @@ const MovementSchema = new mongoose.Schema(
     applyToBalances: { type: Boolean, default: true },
     fingerprint: { type: String, default: '' },
     source: { type: String, default: 'manual' },
+    // Orden límite que generó este movimiento (source 'limit'). Solo en esos movimientos; índice único parcial.
+    limitOrderId: { type: mongoose.Schema.Types.ObjectId, ref: 'PatLimitOrder', required: false },
     effects: { type: mongoose.Schema.Types.Mixed, default: null },
   },
   { timestamps: true },
 );
 
 MovementSchema.index({ userId: 1, date: -1 });
+// RF1: una orden límite produce como mucho un movimiento, aunque dos ejecuciones lleguen a la vez.
+MovementSchema.index(
+  { limitOrderId: 1 },
+  { unique: true, name: 'limit_order_unique', partialFilterExpression: { limitOrderId: { $type: 'objectId' } } },
+);
 
 export const Movement = mongoose.model('PatMovement', MovementSchema, 'pat_movements');

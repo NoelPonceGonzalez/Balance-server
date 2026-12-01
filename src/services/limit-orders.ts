@@ -9,8 +9,11 @@ import { Notification } from '../models/Notification.js';
 import { Quote } from '../models/Quote.js';
 import { User } from '../models/User.js';
 import { asId, asMoney } from '../validate.js';
-import { createMovement } from './ledger.js';
+import { insertMovement, recordSnapshot } from './ledger.js';
 import { idempotentTransaction, type IdempotencyRequest, type Outcome } from './idempotency.js';
+import { isDuplicateKeyError } from '../domain/idempotency.js';
+import { requireIndexes } from './required-indexes.js';
+import type mongoose from 'mongoose';
 import { syncInvestPlans } from './invest-watch.js';
 import { sendToUser } from './push.js';
 
@@ -77,6 +80,15 @@ export function readLimitOrder(body: Record<string, unknown>): LimitOrderDraft {
   return { asset, spendEur, limitPrice, limitCurrency, holdingId };
 }
 
+const OPEN_ORDER_INDEX = 'open_order_unique';
+const ORDER_MOVEMENT_INDEX = 'limit_order_unique';
+
+function openOrderClash(error: unknown): boolean {
+  if (!isDuplicateKeyError(error)) return false;
+  const text = `${(error as { message?: string })?.message || ''} ${JSON.stringify((error as { keyPattern?: unknown })?.keyPattern || {})}`;
+  return text.includes(OPEN_ORDER_INDEX) || text.includes('limitCurrency');
+}
+
 export async function createLimitOrder(userId: string, body: Record<string, unknown>) {
   return (await createLimitOrderOnce(userId, readLimitOrder(body), null)).body.order;
 }
@@ -86,6 +98,17 @@ export async function createLimitOrder(userId: string, body: Record<string, unkn
  * La comprobación de «ya está en espera» sin clave sigue sin ser atómica (B019, pendiente).
  */
 export async function createLimitOrderOnce(userId: string, draft: LimitOrderDraft, idem: IdempotencyRequest | null): Promise<Outcome<{ order: Record<string, unknown> }>> {
+  await requireIndexes(LimitOrder, [OPEN_ORDER_INDEX]);
+  try {
+    return await placeOrder(userId, draft, idem);
+  } catch (error) {
+    // B019: dos altas iguales a la vez. El índice único deja pasar una; la otra recibe el aviso de siempre.
+    if (openOrderClash(error)) throw new HttpError(409, 'Esa orden ya está en espera.');
+    throw error;
+  }
+}
+
+function placeOrder(userId: string, draft: LimitOrderDraft, idem: IdempotencyRequest | null): Promise<Outcome<{ order: Record<string, unknown> }>> {
   const { asset, spendEur, limitPrice, limitCurrency, holdingId } = draft;
   return idempotentTransaction(userId, idem, 201, async (session) => {
     const holding = await Holding.findOne({ _id: holdingId, userId, assetClass: 'crypto' }).session(session);
@@ -134,52 +157,99 @@ export async function cancelLimitOrder(userId: string, id: string) {
   return order.toObject();
 }
 
-async function fillOne(orderId: string, priceEur: number, quantity: number) {
-  const claimed = await LimitOrder.findOneAndUpdate({ _id: orderId, status: 'open' }, { $set: { status: 'filling' } });
-  if (!claimed) return;
-  const userId = String(claimed.userId);
-  try {
-    const user = await User.findById(userId).select('timezone');
-    const date = todayKey(user?.timezone || 'Europe/Madrid');
+export type ExecutionResult = 'filled' | 'skipped';
+
+/** Solo para pruebas: punto entre el movimiento y el cierre de la orden, dentro de la transacción. */
+export interface ExecutionHooks {
+  afterMovement?: (session: mongoose.ClientSession) => Promise<void>;
+}
+
+/**
+ * Ejecuta una orden en espera (RF1). Todo en una transacción:
+ *  1. la orden pasa de `open` a `filling` solo si sigue abierta (si otra ejecución o una cancelación llegó antes, nada);
+ *  2. se apunta la compra en el libro con el id de la orden (`source: 'limit'`, `limitOrderId`, índice único):
+ *     cada orden tiene su propio movimiento, aunque otra tenga el mismo activo, precio y descripción;
+ *  3. la orden queda `filled` con su `movementId`.
+ * Si algo falla, no queda nada: ni orden ejecutada sin movimiento ni movimiento sin orden. La orden sigue abierta.
+ * Los avisos se envían después de confirmar, igual que antes.
+ */
+export async function executeLimitOrder(orderId: string, priceEur: number, quantity: number, hooks: ExecutionHooks = {}): Promise<ExecutionResult> {
+  await requireIndexes(Movement, [ORDER_MOVEMENT_INDEX]);
+  const order = await LimitOrder.findById(orderId).select('userId').lean();
+  if (!order) return 'skipped';
+  const userId = String(order.userId);
+  const user = await User.findById(userId).select('timezone');
+  const date = todayKey(user?.timezone || 'Europe/Madrid');
+  const outcome = await idempotentTransaction(userId, null, 200, async (session) => {
+    const claimed = await LimitOrder.findOneAndUpdate(
+      { _id: orderId, userId, status: 'open' },
+      { $set: { status: 'filling' } },
+      { new: true, session },
+    );
+    if (!claimed) return null;
     const label = claimed.limitCurrency === 'USD'
       ? `${NAMES[claimed.asset as LimitAsset]} a ${claimed.limitPrice.toLocaleString('es-ES')} $`
       : `${NAMES[claimed.asset as LimitAsset]} a ${claimed.limitPrice.toLocaleString('es-ES')} €`;
-    const description = `Orden límite ${label}`;
-    const already = await Movement.findOne({ userId, type: 'buy', description, holdingId: claimed.holdingId });
-    const movementId = already ? String(already._id) : (await createMovement(userId, {
-      type: 'buy',
-      date,
-      amount: claimed.spendEur,
-      currency: 'EUR',
-      category: 'Cripto',
-      description,
-      accountId: String(claimed.accountId),
-      holdingId: String(claimed.holdingId),
-      quantity,
-      applyToBalances: true,
-      confirmDuplicate: true,
-    })).id;
-    await LimitOrder.updateOne(
-      { _id: claimed._id, status: 'filling' },
-      { $set: { status: 'filled', movementId, filledAt: new Date(), fillPriceEur: priceEur, quantity } },
+    const saved = await insertMovement(
+      session,
+      userId,
+      {
+        type: 'buy',
+        date,
+        amount: claimed.spendEur,
+        currency: 'EUR',
+        category: 'Cripto',
+        description: `Orden límite ${label}`,
+        accountId: String(claimed.accountId),
+        holdingId: String(claimed.holdingId),
+        quantity,
+        applyToBalances: true,
+        confirmDuplicate: true,
+      },
+      { source: 'limit', limitOrderId: String(claimed._id) },
     );
+    if (hooks.afterMovement) await hooks.afterMovement(session);
+    const closed = await LimitOrder.updateOne(
+      { _id: claimed._id, status: 'filling' },
+      { $set: { status: 'filled', movementId: saved.id, filledAt: new Date(), fillPriceEur: priceEur, quantity } },
+      { session },
+    );
+    if (closed.modifiedCount !== 1) throw new Error('La orden cambió durante la ejecución.');
+    return { spendEur: claimed.spendEur, asset: claimed.asset as LimitAsset };
+  });
+  const filled = outcome.body;
+  if (!filled) return 'skipped';
+  try {
+    await recordSnapshot(userId);
     await syncInvestPlans(userId);
-    const body = `Han entrado ${claimed.spendEur.toLocaleString('es-ES')} € en ${NAMES[claimed.asset as LimitAsset]}. Ya está en el saldo.`;
+    const body = `Han entrado ${filled.spendEur.toLocaleString('es-ES')} € en ${NAMES[filled.asset]}. Ya está en el saldo.`;
     await Notification.create({ userId, title: 'Orden límite ejecutada', body, direction: 'down', priceEur });
     try {
-      await sendToUser(userId, { title: 'Orden límite ejecutada', body, tag: `limit-${String(claimed._id)}` });
+      await sendToUser(userId, { title: 'Orden límite ejecutada', body, tag: `limit-${orderId}` });
     } catch {
       /* el aviso en la app basta */
     }
   } catch (error) {
-    await LimitOrder.updateOne({ _id: claimed._id, status: 'filling', movementId: '' }, { $set: { status: 'open' } });
+    // La compra ya está apuntada y la orden cerrada: lo que falte aquí no se repite como otra ejecución.
+    console.error('orden límite (después de apuntar)', error instanceof Error ? error.message : error);
+  }
+  return 'filled';
+}
+
+async function fillOne(orderId: string, priceEur: number, quantity: number) {
+  try {
+    await executeLimitOrder(orderId, priceEur, quantity);
+  } catch (error) {
+    // La transacción se deshizo entera: la orden sigue abierta y se mira en el siguiente pase.
     console.error('orden límite', error instanceof Error ? error.message : error);
   }
 }
 
 /** Mira las órdenes en espera. Solo escribe en el saldo cuando el precio toca el límite. */
 export async function checkLimitOrders(userId?: string) {
-  await LimitOrder.updateMany({ status: 'filling', movementId: '' }, { $set: { status: 'open' } });
+  // Ya no se devuelve a `open` ninguna orden en `filling`: con la ejecución atómica ese estado no llega a guardarse.
+  // Una en `filling` solo puede venir del código anterior y no se sabe si apuntó su compra: se deja para revisarla
+  // a mano (ver despliegue de 3.B) en lugar de arriesgar una segunda compra.
   const filter = userId ? { userId, status: 'open' } : { status: 'open' };
   const open = await LimitOrder.find(filter);
   if (!open.length) return;

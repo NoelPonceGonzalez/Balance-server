@@ -19,4 +19,11 @@ const LimitOrderSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+// B019: la regla de siempre («esa orden ya está en espera»: mismo usuario, activo, importe, límite y moneda, abierta),
+// ahora atómica. Al ejecutarse o cancelarse la orden sale del índice y se puede volver a crear otra igual.
+LimitOrderSchema.index(
+  { userId: 1, asset: 1, spendEur: 1, limitPrice: 1, limitCurrency: 1 },
+  { unique: true, name: 'open_order_unique', partialFilterExpression: { status: 'open' } },
+);
+
 export const LimitOrder = mongoose.model('PatLimitOrder', LimitOrderSchema, 'pat_limit_orders');
