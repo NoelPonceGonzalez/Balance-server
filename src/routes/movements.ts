@@ -3,7 +3,8 @@ import { Movement } from '../models/Movement.js';
 import { authenticateToken, requireGate, type AuthRequest } from '../middleware/auth.js';
 import { asyncRoute, HttpError } from '../http.js';
 import { asDay, asId, asMoney, asOptionalMoney, asText, asTicker, asType } from '../validate.js';
-import { createMovement, deleteMovement, updateMovement, type MovementInput } from '../services/ledger.js';
+import { createMovementOnce, deleteMovementOnce, updateMovementOnce, type MovementInput } from '../services/ledger.js';
+import { idempotencyOf, sendOutcome } from '../services/idempotency.js';
 import { syncInvestPlans } from '../services/invest-watch.js';
 
 const router = Router();
@@ -43,6 +44,15 @@ function readInput(body: Record<string, unknown>): MovementInput {
     applyToBalances: apply,
     confirmDuplicate: Boolean(body.confirmDuplicate),
   };
+}
+
+/**
+ * Lo que identifica la operación para la clave de idempotencia (B018). `confirmDuplicate` no cuenta:
+ * confirmar un duplicado avisado es la misma intención, y el aviso (409) no guardó nada.
+ */
+function intentOf(input: MovementInput) {
+  const { confirmDuplicate: _confirm, ...rest } = input;
+  return rest;
 }
 
 router.get(
@@ -86,9 +96,11 @@ router.post(
   '/',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const result = await createMovement(userId, readInput(req.body || {}));
+    const input = readInput(req.body || {});
+    const outcome = await createMovementOnce(userId, input, idempotencyOf(req, 'POST /api/movements', intentOf(input)));
+    // También en un reintento: si el primer intento se cortó antes de esto, aquí se completa (es idempotente).
     await syncInvestPlans(userId);
-    res.status(201).json(result);
+    sendOutcome(res, outcome);
   }),
 );
 
@@ -96,9 +108,11 @@ router.patch(
   '/:id',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const result = await updateMovement(userId, asId(req.params.id, 'El movimiento') as string, readInput(req.body || {}));
+    const id = asId(req.params.id, 'El movimiento') as string;
+    const input = readInput(req.body || {});
+    const outcome = await updateMovementOnce(userId, id, input, idempotencyOf(req, `PATCH /api/movements/${id}`, intentOf(input)));
     await syncInvestPlans(userId);
-    res.json(result);
+    sendOutcome(res, outcome);
   }),
 );
 
@@ -106,9 +120,10 @@ router.delete(
   '/:id',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    await deleteMovement(userId, asId(req.params.id, 'El movimiento') as string);
+    const id = asId(req.params.id, 'El movimiento') as string;
+    const outcome = await deleteMovementOnce(userId, id, idempotencyOf(req, `DELETE /api/movements/${id}`, {}));
     await syncInvestPlans(userId);
-    res.json({ ok: true });
+    sendOutcome(res, outcome);
   }),
 );
 

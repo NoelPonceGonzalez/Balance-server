@@ -10,6 +10,7 @@ import { Quote } from '../models/Quote.js';
 import { User } from '../models/User.js';
 import { asId, asMoney } from '../validate.js';
 import { createMovement } from './ledger.js';
+import { idempotentTransaction, type IdempotencyRequest, type Outcome } from './idempotency.js';
 import { syncInvestPlans } from './invest-watch.js';
 import { sendToUser } from './push.js';
 
@@ -57,34 +58,63 @@ export async function listLimitOrders(userId: string) {
   return LimitOrder.find({ userId }).sort({ createdAt: -1 }).limit(30).lean();
 }
 
-export async function createLimitOrder(userId: string, body: Record<string, unknown>) {
+export interface LimitOrderDraft {
+  asset: LimitAsset;
+  spendEur: number;
+  limitPrice: number;
+  limitCurrency: LimitCurrency;
+  holdingId: string;
+}
+
+/** Lo que pide el cuerpo, validado. Es también lo que identifica la orden para la clave de idempotencia. */
+export function readLimitOrder(body: Record<string, unknown>): LimitOrderDraft {
   const asset = body.asset === 'bitcoin' || body.asset === 'ethereum' ? body.asset : null;
   if (!asset) throw new HttpError(400, 'La orden tiene que ser de Bitcoin o de Ethereum.');
   const spendEur = asMoney(body.spendEur, 'Lo que quieres meter');
   const limitPrice = asMoney(body.limitPrice, 'El precio límite');
   const limitCurrency: LimitCurrency = body.limitCurrency === 'USD' ? 'USD' : body.limitCurrency === 'EUR' ? 'EUR' : asset === 'bitcoin' ? 'USD' : 'EUR';
   const holdingId = asId(body.holdingId, 'El activo') as string;
-  const holding = await Holding.findOne({ _id: holdingId, userId, assetClass: 'crypto' });
-  if (!holding) throw new HttpError(404, 'Esa cripto no está en tus cuentas.');
-  if (holdingAsset(holding) !== asset) throw new HttpError(400, `Esa posición no es ${NAMES[asset]}.`);
-  const account = await Account.findOne({ _id: holding.accountId, userId, archived: { $ne: true } });
-  if (!account) throw new HttpError(404, 'La cuenta de esa cripto ya no está.');
-  if (account.currency !== 'EUR' || holding.currency !== 'EUR') {
-    throw new HttpError(400, 'La orden resta euros. La cuenta y la cripto tienen que estar en euros.');
-  }
-  const duplicate = await LimitOrder.findOne({ userId, asset, spendEur, limitPrice, limitCurrency, status: 'open' });
-  if (duplicate) throw new HttpError(409, 'Esa orden ya está en espera.');
-  const order = await LimitOrder.create({
-    userId,
-    asset,
-    spendEur,
-    limitPrice,
-    limitCurrency,
-    accountId: account._id,
-    holdingId: holding._id,
-    status: 'open',
+  return { asset, spendEur, limitPrice, limitCurrency, holdingId };
+}
+
+export async function createLimitOrder(userId: string, body: Record<string, unknown>) {
+  return (await createLimitOrderOnce(userId, readLimitOrder(body), null)).body.order;
+}
+
+/**
+ * Alta de una orden en espera (B018). Con clave, un reintento devuelve la misma orden sin crear otra.
+ * La comprobación de «ya está en espera» sin clave sigue sin ser atómica (B019, pendiente).
+ */
+export async function createLimitOrderOnce(userId: string, draft: LimitOrderDraft, idem: IdempotencyRequest | null): Promise<Outcome<{ order: Record<string, unknown> }>> {
+  const { asset, spendEur, limitPrice, limitCurrency, holdingId } = draft;
+  return idempotentTransaction(userId, idem, 201, async (session) => {
+    const holding = await Holding.findOne({ _id: holdingId, userId, assetClass: 'crypto' }).session(session);
+    if (!holding) throw new HttpError(404, 'Esa cripto no está en tus cuentas.');
+    if (holdingAsset(holding) !== asset) throw new HttpError(400, `Esa posición no es ${NAMES[asset]}.`);
+    const account = await Account.findOne({ _id: holding.accountId, userId, archived: { $ne: true } }).session(session);
+    if (!account) throw new HttpError(404, 'La cuenta de esa cripto ya no está.');
+    if (account.currency !== 'EUR' || holding.currency !== 'EUR') {
+      throw new HttpError(400, 'La orden resta euros. La cuenta y la cripto tienen que estar en euros.');
+    }
+    const duplicate = await LimitOrder.findOne({ userId, asset, spendEur, limitPrice, limitCurrency, status: 'open' }).session(session);
+    if (duplicate) throw new HttpError(409, 'Esa orden ya está en espera.');
+    const [order] = await LimitOrder.create(
+      [
+        {
+          userId,
+          asset,
+          spendEur,
+          limitPrice,
+          limitCurrency,
+          accountId: account._id,
+          holdingId: holding._id,
+          status: 'open',
+        },
+      ],
+      { session },
+    );
+    return { order: order.toObject() as Record<string, unknown> };
   });
-  return order.toObject();
 }
 
 export async function cancelLimitOrder(userId: string, id: string) {
@@ -97,6 +127,8 @@ export async function cancelLimitOrder(userId: string, id: string) {
     const existing = await LimitOrder.findOne({ _id: asId(id, 'La orden'), userId });
     if (!existing) throw new HttpError(404, 'Esa orden no está.');
     if (existing.status === 'filled') throw new HttpError(409, 'Esa orden ya se ejecutó y está en los movimientos.');
+    // Cancelar dos veces es lo mismo que cancelar una: un reintento tras perder la respuesta no da error (B018).
+    if (existing.status === 'cancelled') return existing.toObject();
     throw new HttpError(409, 'Esa orden ya no se puede cancelar.');
   }
   return order.toObject();

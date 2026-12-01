@@ -9,6 +9,7 @@ import { remindDuePayments } from './plan-reminders.js';
 import { Snapshot } from '../models/Snapshot.js';
 import { HttpError } from '../http.js';
 import { User } from '../models/User.js';
+import { idempotentTransaction, type IdempotencyRequest, type Outcome } from './idempotency.js';
 import {
   addDays,
   allocationSlices,
@@ -38,19 +39,6 @@ import {
 type Session = mongoose.ClientSession;
 
 const STALE_MS = 7 * 24 * 60 * 60 * 1000;
-
-async function withTransaction<T>(fn: (session: Session) => Promise<T>): Promise<T> {
-  const session = await mongoose.startSession();
-  try {
-    let result!: T;
-    await session.withTransaction(async () => {
-      result = await fn(session);
-    });
-    return result;
-  } finally {
-    await session.endSession();
-  }
-}
 
 function snapAccount(doc: {
   _id: unknown;
@@ -221,8 +209,18 @@ export async function recordSnapshot(userId: string) {
   return { day, portfolio };
 }
 
-export async function createMovement(userId: string, input: MovementInput) {
-  const saved = await withTransaction(async (session) => {
+export type SavedMovement = { id: string; warning: string | null };
+
+export async function createMovement(userId: string, input: MovementInput): Promise<SavedMovement> {
+  return (await createMovementOnce(userId, input, null)).body;
+}
+
+/**
+ * Alta de un movimiento. Con clave de idempotencia (B018), un reintento de la misma operación devuelve
+ * el resultado guardado en lugar de apuntarla otra vez; el registro de la clave va en la misma transacción.
+ */
+export async function createMovementOnce(userId: string, input: MovementInput, idem: IdempotencyRequest | null): Promise<Outcome<SavedMovement>> {
+  const saved = await idempotentTransaction(userId, idem, 201, async (session): Promise<SavedMovement> => {
     const books = await loadBooks(userId, session);
     assertCurrency(books, input);
     const fingerprint = movementFingerprint({
@@ -259,8 +257,12 @@ export async function createMovement(userId: string, input: MovementInput) {
   return saved;
 }
 
-export async function updateMovement(userId: string, id: string, input: MovementInput) {
-  const saved = await withTransaction(async (session) => {
+export async function updateMovement(userId: string, id: string, input: MovementInput): Promise<SavedMovement> {
+  return (await updateMovementOnce(userId, id, input, null)).body;
+}
+
+export async function updateMovementOnce(userId: string, id: string, input: MovementInput, idem: IdempotencyRequest | null): Promise<Outcome<SavedMovement>> {
+  const saved = await idempotentTransaction(userId, idem, 200, async (session): Promise<SavedMovement> => {
     const current = await Movement.findOne({ _id: id, userId }).session(session);
     if (!current) throw new HttpError(404, 'Ese movimiento no existe.');
     const books = await loadBooks(userId, session, true);
@@ -291,7 +293,11 @@ export async function updateMovement(userId: string, id: string, input: Movement
 }
 
 export async function deleteMovement(userId: string, id: string) {
-  await withTransaction(async (session) => {
+  await deleteMovementOnce(userId, id, null);
+}
+
+export async function deleteMovementOnce(userId: string, id: string, idem: IdempotencyRequest | null): Promise<Outcome<{ ok: true }>> {
+  const done = await idempotentTransaction(userId, idem, 200, async (session): Promise<{ ok: true }> => {
     const current = await Movement.findOne({ _id: id, userId }).session(session);
     if (!current) throw new HttpError(404, 'Ese movimiento no existe.');
     const books = await loadBooks(userId, session, true);
@@ -299,8 +305,10 @@ export async function deleteMovement(userId: string, id: string) {
     if ('error' in reverted) throw new HttpError(400, reverted.error);
     await persistBooks(userId, books, reverted, session);
     await current.deleteOne({ session });
+    return { ok: true };
   });
   await recordSnapshot(userId);
+  return done;
 }
 
 const PART_GROUP: Record<string, string> = {

@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { authenticateToken, requireGate, type AuthRequest } from '../middleware/auth.js';
 import { asyncRoute } from '../http.js';
-import { cancelLimitOrder, createLimitOrder, listLimitOrders } from '../services/limit-orders.js';
+import { cancelLimitOrder, createLimitOrderOnce, listLimitOrders, readLimitOrder } from '../services/limit-orders.js';
+import { idempotencyOf, sendOutcome } from '../services/idempotency.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -22,8 +23,9 @@ router.get(
 router.post(
   '/',
   asyncRoute(async (req, res) => {
-    const order = await createLimitOrder(owner(req as AuthRequest), req.body || {});
-    res.status(201).json({ order });
+    const draft = readLimitOrder(req.body || {});
+    const outcome = await createLimitOrderOnce(owner(req as AuthRequest), draft, idempotencyOf(req, 'POST /api/limits', draft));
+    sendOutcome(res, outcome);
   }),
 );
 
