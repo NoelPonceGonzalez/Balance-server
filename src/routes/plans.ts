@@ -9,7 +9,9 @@ import { authenticateToken, requireGate, type AuthRequest } from '../middleware/
 import { asyncRoute, HttpError } from '../http.js';
 import { asDay, asId, asMoney, asOptionalMoney, asPicture, asReceipt, asText } from '../validate.js';
 import { todayKey } from '../domain/finance.js';
-import { createMovement, deleteMovement, forecastForPlan, forecastPlanList, releasePlanCash } from '../services/ledger.js';
+import { forecastForPlan, forecastPlanList, insertMovement, recordSnapshot, releasePlanCash, removeMovementInSession } from '../services/ledger.js';
+import { idempotentTransaction } from '../services/idempotency.js';
+import type mongoose from 'mongoose';
 import { listDueFixed, remindDuePayments } from '../services/plan-reminders.js';
 import { breakEvenTarget, editBuy, fillRefs, investView, readBuys, readWatch, settleBuy, syncInvestPlan } from '../services/invest-watch.js';
 import { readOwnReceipt, readReceipt, saveReceiptOnce } from '../services/receipts.js';
@@ -102,12 +104,12 @@ function expenseAmong(plan: { members: { userId: unknown }[] }, value: unknown):
   return unique;
 }
 
-async function loadTrip(userId: string, id: string) {
+async function loadTrip(userId: string, id: string, session: mongoose.ClientSession | null = null) {
   const plan = await Plan.findOne({
     _id: asId(id, 'El plan'),
     kind: 'gastos',
     $or: [{ userId }, { 'members.userId': userId }],
-  });
+  }).session(session);
   if (!plan) throw new HttpError(404, 'Ese reparto no está.');
   if (!plan.settlements) plan.set('settlements', []);
   if (!plan.tripActivity) plan.set('tripActivity', []);
@@ -685,10 +687,12 @@ router.post(
   '/:id/gasto',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const plan = await loadTrip(userId, String(req.params.id));
-    assertOpen(plan);
     const body = (req.body || {}) as Record<string, unknown>;
     const user = await User.findById(userId).select('timezone');
+    const planId = String(req.params.id);
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${planId}/gasto`, body), 201, async (session) => {
+    const plan = await loadTrip(userId, planId, session);
+    assertOpen(plan);
     const paidBy = memberId(plan, body.paidBy, 'Quién lo ha pagado');
     const payer = plan.members.find((item) => String(item.userId) === paidBy);
     const name = asText(body.name, 'El gasto', 80);
@@ -700,7 +704,7 @@ router.post(
     if (receipt) {
       if (paidBy === userId) {
         chargeAccountId = asId(body.accountId, 'El banco') as string;
-        chargeMovementId = await chargeFull(userId, chargeAccountId, amount, name);
+        chargeMovementId = await chargeFull(session, userId, chargeAccountId, amount, name);
         charge = 'done';
       } else {
         charge = 'pending';
@@ -720,11 +724,14 @@ router.post(
       chargeAccountId,
       chargeMovementId,
     });
-    await plan.save();
-    if (charge === 'pending') {
-      await tell(String(plan._id), [paidBy], 'Tique por aceptar', `${name}: ${moneyLabel(amount)}. Cuando entres, confirmas que es tuyo y se resta el 100% de tu banco.`);
+    await plan.save({ session });
+    return { ok: true as const, charge, paidBy, name, amount, planId: String(plan._id) };
+    });
+    if (!outcome.replayed && outcome.body.charge === 'pending') {
+      await tell(outcome.body.planId, [outcome.body.paidBy], 'Tique por aceptar', `${outcome.body.name}: ${moneyLabel(outcome.body.amount)}. Cuando entres, confirmas que es tuyo y se resta el 100% de tu banco.`);
     }
-    res.status(201).json({ ok: true });
+    if (outcome.body.charge === 'done') await recordSnapshot(userId);
+    sendOutcome(res, { ...outcome, body: { ok: true } });
   }),
 );
 
@@ -753,22 +760,29 @@ router.delete(
   '/:id/gasto/:expenseId',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const plan = await loadTrip(userId, String(req.params.id));
-    assertOpen(plan);
-    const row = plan.tripExpenses.find((item) => String(item._id) === String(req.params.expenseId || ''));
-    if (!row) throw new HttpError(404, 'Ese gasto no está.');
-    const movementId = String(row.get('chargeMovementId') || '');
-    if (row.get('charge') === 'done' && movementId) {
-      if (String(row.paidBy) !== userId) throw new HttpError(400, 'Quien pagó el tique es quien puede quitarlo, para devolver el dinero a su banco.');
-      try {
-        await deleteMovement(userId, movementId);
-      } catch (err) {
-        if (!(err instanceof HttpError) || err.status !== 404) throw err;
+    const planId = String(req.params.id);
+    const expenseId = String(req.params.expenseId || '');
+    // RF7 (3.G): devolver el dinero y quitar el gasto, juntos.
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `DELETE /api/plans/${planId}/gasto/${expenseId}`, {}), 200, async (session) => {
+      const plan = await loadTrip(userId, planId, session);
+      assertOpen(plan);
+      const row = plan.tripExpenses.find((item) => String(item._id) === expenseId);
+      if (!row) throw new HttpError(404, 'Ese gasto no está.');
+      const movementId = String(row.get('chargeMovementId') || '');
+      if (row.get('charge') === 'done' && movementId) {
+        if (String(row.paidBy) !== userId) throw new HttpError(400, 'Quien pagó el tique es quien puede quitarlo, para devolver el dinero a su banco.');
+        try {
+          await removeMovementInSession(session, userId, movementId);
+        } catch (err) {
+          if (!(err instanceof HttpError) || err.status !== 404) throw err;
+        }
       }
-    }
-    plan.tripExpenses.pull(row._id);
-    await plan.save();
-    res.json({ ok: true });
+      plan.tripExpenses.pull(row._id);
+      await plan.save({ session });
+      return { ok: true as const };
+    });
+    await recordSnapshot(userId);
+    sendOutcome(res, outcome);
   }),
 );
 
@@ -776,19 +790,27 @@ router.post(
   '/:id/gasto/:expenseId/aceptar',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const plan = await loadTrip(userId, String(req.params.id));
-    assertOpen(plan);
-    const row = plan.tripExpenses.find((item) => String(item._id) === String(req.params.expenseId || ''));
-    if (!row) throw new HttpError(404, 'Ese gasto no está.');
-    if (String(row.paidBy) !== userId) throw new HttpError(403, 'Solo quien pagó el tique puede aceptarlo.');
-    if (row.get('charge') !== 'pending') throw new HttpError(400, 'Este tique ya está aplicado.');
+    const planId = String(req.params.id);
+    const expenseId = String(req.params.expenseId || '');
     const accountId = asId((req.body || {}).accountId, 'El banco') as string;
-    const movementId = await chargeFull(userId, accountId, row.amount, row.name);
-    row.set('charge', 'done');
-    row.set('chargeAccountId', accountId);
-    row.set('chargeMovementId', movementId);
-    await plan.save();
-    res.json({ ok: true });
+    // RF7 (3.G): aceptar = cargo + estado en una transacción. Dos aceptaciones a la vez chocan; la segunda ve el
+    // tique ya aplicado y se rechaza. Con clave, repetir tras perder la respuesta devuelve el mismo resultado.
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${planId}/gasto/${expenseId}/aceptar`, { accountId }), 200, async (session) => {
+      const plan = await loadTrip(userId, planId, session);
+      assertOpen(plan);
+      const row = plan.tripExpenses.find((item) => String(item._id) === expenseId);
+      if (!row) throw new HttpError(404, 'Ese gasto no está.');
+      if (String(row.paidBy) !== userId) throw new HttpError(403, 'Solo quien pagó el tique puede aceptarlo.');
+      if (row.get('charge') !== 'pending') throw new HttpError(400, 'Este tique ya está aplicado.', 'already_applied');
+      const movementId = await chargeFull(session, userId, accountId, row.amount, row.name);
+      row.set('charge', 'done');
+      row.set('chargeAccountId', accountId);
+      row.set('chargeMovementId', movementId);
+      await plan.save({ session });
+      return { ok: true as const };
+    });
+    if (!outcome.replayed) await recordSnapshot(userId);
+    sendOutcome(res, outcome);
   }),
 );
 
@@ -871,13 +893,17 @@ function hideReceipts(plan: { userId?: unknown; toObject: () => Record<string, u
   };
 }
 
-async function chargeFull(userId: string, accountId: string, amount: number, name: string): Promise<string> {
-  const account = await Account.findOne({ _id: accountId, userId });
+/**
+ * Resta el 100% del tique del banco de quien lo pagó (regla de siempre), dentro de la transacción del llamante:
+ * RF7 (3.G): el cargo y el gasto del reparto se guardan juntos o no se guarda ninguno.
+ */
+async function chargeFull(session: mongoose.ClientSession, userId: string, accountId: string, amount: number, name: string): Promise<string> {
+  const account = await Account.findOne({ _id: accountId, userId }).session(session);
   if (!account) throw new HttpError(404, 'Ese banco no está.');
   if (account.archived) throw new HttpError(400, 'Ese banco está archivado.');
   if (account.currency !== 'EUR') throw new HttpError(400, 'El tique se resta de una cuenta en euros.');
   const user = await User.findById(userId).select('timezone');
-  const saved = await createMovement(userId, {
+  const saved = await insertMovement(session, userId, {
     type: 'expense',
     date: todayKey(user?.timezone || 'Europe/Madrid'),
     amount,

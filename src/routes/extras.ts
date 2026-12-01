@@ -4,6 +4,7 @@ import { authenticateToken, requireGate, type AuthRequest } from '../middleware/
 import { asyncRoute, HttpError } from '../http.js';
 import { asId, asMoney, asOptionalMoney, asText } from '../validate.js';
 import { recordSnapshot } from '../services/ledger.js';
+import { idempotencyOf, idempotentTransaction, sendOutcome } from '../services/idempotency.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -62,9 +63,14 @@ router.post(
   '/',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const extra = await Extra.create({ userId, ...readBody(req.body || {}) });
+    const draft = readBody(req.body || {});
+    // B027 (3.G): un extra suma patrimonio; con clave, un reintento no lo crea dos veces.
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, 'POST /api/extras', draft), 201, async (session) => {
+      const [extra] = await Extra.create([{ userId, ...draft }], { session });
+      return { extra: extra.toObject() };
+    });
     await recordSnapshot(userId);
-    res.status(201).json({ extra });
+    sendOutcome(res, outcome);
   }),
 );
 

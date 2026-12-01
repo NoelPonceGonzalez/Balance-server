@@ -1108,20 +1108,29 @@ function wishesOf(plan: {
   return wishes;
 }
 
-async function forgetMove(userId: string, movementId: string) {
+async function forgetMove(session: Session, userId: string, movementId: string) {
   try {
-    await deleteMovement(userId, movementId);
+    await removeMovementInSession(session, userId, movementId);
   } catch (err) {
     if (!(err instanceof HttpError) || err.status !== 404) throw err;
   }
 }
 
-/** El check entra o sale de la cartera elegida. Quitar el check devuelve el dinero. */
+/**
+ * El check entra o sale de la cartera elegida. Quitar el check devuelve el dinero.
+ * B027 (3.G): movimientos y `cashMoves` del plan en UNA transacción. Antes, si el plan no se guardaba después de
+ * apuntar, la siguiente conciliación volvía a apuntar el mismo dinero.
+ */
 export async function alignPlanCash(userId: string, planId: string) {
-  const plan = await Plan.findOne({ _id: planId, userId });
-  if (!plan || plan.kind === 'gastos') return;
+  const outcome = await idempotentTransaction(userId, null, 200, (session) => alignPlanCashInSession(session, userId, planId));
+  if (outcome.body.changed) await recordSnapshot(userId);
+}
+
+async function alignPlanCashInSession(session: Session, userId: string, planId: string): Promise<{ changed: boolean }> {
+  const plan = await Plan.findOne({ _id: planId, userId }).session(session);
+  if (!plan || plan.kind === 'gastos') return { changed: false };
   const links = (plan.linkedAccountIds || []).map(String);
-  const account = links.length === 1 ? await Account.findOne({ _id: links[0], userId, archived: { $ne: true } }) : null;
+  const account = links.length === 1 ? await Account.findOne({ _id: links[0], userId, archived: { $ne: true } }).session(session) : null;
   const can = Boolean(account && account.currency === 'EUR');
   const wishes = can ? wishesOf(plan) : [];
   if (!plan.cashMoves) plan.set('cashMoves', []);
@@ -1130,7 +1139,7 @@ export async function alignPlanCash(userId: string, planId: string) {
     move.amount === wish.amount && move.date === wish.date && move.direction === wish.direction;
   for (const move of current) {
     const next = wishes.find((item) => item.key === move.key);
-    if (!next || !same(next, move)) await forgetMove(userId, move.movementId);
+    if (!next || !same(next, move)) await forgetMove(session, userId, move.movementId);
   }
   const kept: { key: string; movementId: string; amount: number; date: string; direction: 'in' | 'out' }[] = [];
   for (const move of current) {
@@ -1140,7 +1149,7 @@ export async function alignPlanCash(userId: string, planId: string) {
   if (account && can) {
     for (const wish of wishes) {
       if (kept.some((item) => item.key === wish.key)) continue;
-      const saved = await createMovement(userId, {
+      const saved = await insertMovement(session, userId, {
         type: wish.direction === 'in' ? 'income' : 'expense',
         date: wish.date,
         amount: wish.amount,
@@ -1158,14 +1167,19 @@ export async function alignPlanCash(userId: string, planId: string) {
   const after = kept.map((item) => `${item.key}:${item.movementId}:${item.amount}:${item.date}:${item.direction}`).join('|');
   if (before !== after) {
     plan.cashMoves.splice(0, plan.cashMoves.length, ...kept);
-    await plan.save();
+    await plan.save({ session });
   }
+  return { changed: before !== after };
 }
 
 export async function releasePlanCash(userId: string, planId: string) {
-  const plan = await Plan.findOne({ _id: planId, userId });
-  if (!plan) return;
-  for (const move of plan.cashMoves || []) await forgetMove(userId, move.movementId);
+  await idempotentTransaction(userId, null, 200, async (session) => {
+    const plan = await Plan.findOne({ _id: planId, userId }).session(session);
+    if (!plan) return null;
+    for (const move of plan.cashMoves || []) await forgetMove(session, userId, move.movementId);
+    return null;
+  });
+  await recordSnapshot(userId);
 }
 
 const MOVE_LABEL: Record<string, string> = {
