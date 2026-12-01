@@ -9,6 +9,7 @@ import { remindDuePayments } from './plan-reminders.js';
 import { Snapshot } from '../models/Snapshot.js';
 import { HttpError } from '../http.js';
 import { User } from '../models/User.js';
+import { Receipt } from '../models/Receipt.js';
 import { idempotentTransaction, type IdempotencyRequest, type Outcome } from './idempotency.js';
 import {
   addDays,
@@ -226,7 +227,7 @@ export async function createMovementOnce(userId: string, input: MovementInput, i
 }
 
 /** De dónde viene un movimiento. Una orden límite ejecutada lleva su orden: como mucho un movimiento por orden (RF1). */
-export type MovementOrigin = { source: 'manual' } | { source: 'limit'; limitOrderId: string } | { source: 'balance' };
+export type MovementOrigin = { source: 'manual' } | { source: 'limit'; limitOrderId: string } | { source: 'balance' } | { source: 'receipt'; receiptId: string };
 
 /**
  * Alta dentro de una transacción ya abierta (la del llamante). Mismas reglas y mismos cálculos que el alta normal;
@@ -341,6 +342,12 @@ export async function updateMovementOnce(userId: string, id: string, input: Move
       effects: applied.effects,
     });
     await current.save({ session });
+    if (current.receiptId) {
+      await Receipt.updateOne(
+        { _id: current.receiptId, userId, 'lines.movementId': id },
+        { $set: { 'lines.$.amount': input.amount, 'lines.$.name': (input.description || '').slice(0, 80) || 'Gasto' } },
+      ).session(session);
+    }
     return { id, warning: applied.effects.warning || null };
   });
   await recordSnapshot(userId);
@@ -444,6 +451,11 @@ export async function removeMovementInSession(session: Session, userId: string, 
   if ('error' in reverted) throw new HttpError(400, reverted.error, 'revert_blocked');
   await persistBooks(userId, books, reverted, session);
   await current.deleteOne({ session });
+  if (current.receiptId) {
+    // 3.F: el justificante deja de listar este gasto; sin gastos, ya no justifica nada y se quita.
+    await Receipt.updateOne({ _id: current.receiptId, userId }, { $pull: { lines: { movementId: id } } }).session(session);
+    await Receipt.deleteOne({ _id: current.receiptId, userId, lines: { $size: 0 } }).session(session);
+  }
   return {
     id,
     type: current.type,

@@ -12,10 +12,20 @@ import { todayKey } from '../domain/finance.js';
 import { createMovement, deleteMovement, forecastForPlan, forecastPlanList, releasePlanCash } from '../services/ledger.js';
 import { listDueFixed, remindDuePayments } from '../services/plan-reminders.js';
 import { breakEvenTarget, editBuy, fillRefs, investView, readBuys, readWatch, settleBuy, syncInvestPlan } from '../services/invest-watch.js';
+import { readOwnReceipt, readReceipt, saveReceiptOnce } from '../services/receipts.js';
+import { idempotencyOf, sendOutcome } from '../services/idempotency.js';
 
 const router = Router();
 router.use(authenticateToken);
 router.use(requireGate);
+
+/** Justificante de un tique personal (3.F, RF6): solo su dueño. Antes de `/:id` para que no lo confunda con un plan. */
+router.get(
+  '/receipts/:receiptId',
+  asyncRoute(async (req, res) => {
+    res.json({ receipt: await readOwnReceipt(owner(req as AuthRequest), String(req.params.receiptId)) });
+  }),
+);
 
 function owner(req: AuthRequest) {
   return req.userId as string;
@@ -663,14 +673,11 @@ router.post(
   '/tique',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const body = (req.body || {}) as Record<string, unknown>;
-    const name = asText(body.name, 'El gasto', 80);
-    const amount = asMoney(body.amount, 'El importe');
-    asReceipt(body.receipt, true);
-    const accountId = asId(body.accountId, 'El banco') as string;
-    await chargeFull(userId, accountId, amount, name);
-    const plans = await Plan.find({ userId, linkedAccountIds: accountId, kind: { $ne: 'gastos' } }).select('name');
-    res.status(201).json({ ok: true, plans: plans.map((plan) => plan.name) });
+    // RF5/RF6 (3.F): el tique entero (una o varias líneas) y su justificante, en una transacción y una sola vez.
+    const draft = readReceipt((req.body || {}) as Record<string, unknown>);
+    const outcome = await saveReceiptOnce(userId, draft, idempotencyOf(req, 'POST /api/plans/tique', draft));
+    const plans = await Plan.find({ userId, linkedAccountIds: draft.accountId, kind: { $ne: 'gastos' } }).select('name');
+    sendOutcome(res, { ...outcome, body: { ...outcome.body, plans: plans.map((plan) => plan.name) } });
   }),
 );
 

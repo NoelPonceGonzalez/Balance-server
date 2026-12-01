@@ -26,6 +26,8 @@ const MovementSchema = new mongoose.Schema(
     source: { type: String, default: 'manual' },
     // Orden límite que generó este movimiento (source 'limit'). Solo en esos movimientos; índice único parcial.
     limitOrderId: { type: mongoose.Schema.Types.ObjectId, ref: 'PatLimitOrder', required: false },
+    // Tique personal del que sale este gasto (3.F). Borrar o editar el gasto actualiza el justificante.
+    receiptId: { type: mongoose.Schema.Types.ObjectId, ref: 'PatReceipt', required: false },
     effects: { type: mongoose.Schema.Types.Mixed, default: null },
   },
   { timestamps: true },
