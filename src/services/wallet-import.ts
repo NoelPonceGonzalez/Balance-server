@@ -7,6 +7,7 @@ import { User } from '../models/User.js';
 import { correctBalanceInSession, insertMovement, recordSnapshot } from './ledger.js';
 import { idempotentTransaction, type IdempotencyRequest, type Outcome } from './idempotency.js';
 import { asClass, asCurrency, asId, asKind, asMoney, asOptionalMoney, asRate, asText, asTracking } from '../validate.js';
+import { QUANTITY_TOLERANCE } from '../domain/precision.js';
 
 type Session = mongoose.ClientSession;
 
@@ -107,7 +108,7 @@ export function readImportPlan(body: Record<string, unknown>): ImportPlan {
   return { accountId, createAccount, cash, lines, removeMissing };
 }
 
-const EPS = 1e-8;
+const EPS = QUANTITY_TOLERANCE;
 
 export async function importWallet(userId: string, plan: ImportPlan, idem: IdempotencyRequest | null, hooks: { afterLine?: (index: number, session: Session) => Promise<void> } = {}): Promise<Outcome<ImportResult>> {
   const user = await User.findById(userId).select('timezone');

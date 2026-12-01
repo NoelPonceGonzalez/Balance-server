@@ -1,5 +1,7 @@
 /** Cálculos de patrimonio. Funciones puras: mismos datos, mismo resultado. */
 
+import { exceedsQuantity, MONEY_DECIMALS, QUANTITY_DECIMALS, QUANTITY_TOLERANCE, withoutNegativeZero } from './precision.js';
+
 export type AccountKind = 'bank' | 'cash' | 'broker' | 'exchange' | 'wallet' | 'other';
 export type Tracking = 'balance' | 'positions';
 export type AssetClass = 'crypto' | 'stock' | 'etf' | 'personal_good' | 'other';
@@ -88,14 +90,15 @@ export interface Portfolio {
   warnings: string[];
 }
 
-export function roundMoney(n: number, decimals = 2): number {
+export function roundMoney(n: number, decimals = MONEY_DECIMALS): number {
   if (!Number.isFinite(n)) return NaN;
   const f = 10 ** decimals;
-  return Math.round((n + Number.EPSILON) * f) / f;
+  // RF8 (3.H): mismo redondeo de siempre; solo se evita devolver −0 (p. ej. −0,004 €), que se veía como «−0,00 €».
+  return withoutNegativeZero(Math.round((n + Number.EPSILON) * f) / f);
 }
 
 export function roundQty(n: number): number {
-  return roundMoney(n, 8);
+  return roundMoney(n, QUANTITY_DECIMALS);
 }
 
 export interface Converted {
@@ -478,7 +481,7 @@ export function applyMovementToBooks(
     if (!target || target.accountId !== movement.counterAccountId) return { error: 'El activo de destino no está en esa cuenta.' };
     const qty = movement.quantity ?? 0;
     if (!(qty > 0)) return { error: 'Indica la cantidad del activo.' };
-    if (qty - source.quantity > 1e-8) return { error: 'No puedes pasar más cantidad de la que tienes.' };
+    if (exceedsQuantity(qty, source.quantity)) return { error: 'No puedes pasar más cantidad de la que tienes.' };
     const ratio = source.quantity > 0 ? qty / source.quantity : 0;
     const costMoved = source.costBasis == null ? null : roundMoney(source.costBasis * ratio);
     if (source.costBasis != null && costMoved != null) source.costBasis = roundMoney(source.costBasis - costMoved);
@@ -550,7 +553,7 @@ export function applyMovementToBooks(
       };
     }
 
-    if (qty - holding.quantity > 1e-8) return { error: 'No puedes vender más cantidad de la que tienes registrada.' };
+    if (exceedsQuantity(qty, holding.quantity)) return { error: 'No puedes vender más cantidad de la que tienes registrada.' };
     const ratio = holding.quantity > 0 ? qty / holding.quantity : 0;
     const costOfSold = holding.costBasis == null ? null : roundMoney(holding.costBasis * ratio);
     if (holding.costBasis != null && costOfSold != null) holding.costBasis = roundMoney(holding.costBasis - costOfSold);
@@ -580,7 +583,7 @@ export function applyMovementToBooks(
     if (movement.direction !== 'in' && movement.direction !== 'out') return { error: 'Hay que decir si la cantidad sube o baja.' };
     const qty = movement.quantity ?? movement.amount;
     if (!(qty > 0)) return { error: 'Indica la cantidad.' };
-    if (movement.direction === 'out' && qty - holding.quantity > 1e-8) return { error: 'No puedes quitar más cantidad de la que hay.' };
+    if (movement.direction === 'out' && exceedsQuantity(qty, holding.quantity)) return { error: 'No puedes quitar más cantidad de la que hay.' };
     const delta = movement.direction === 'in' ? qty : -qty;
     let costDelta: number | null = null;
     if (movement.direction === 'out' && holding.costBasis != null && holding.quantity > 0) {
@@ -620,7 +623,7 @@ export function revertEffects(books: Books, effects: AppliedEffects): Books | { 
     const holding = next.holdings.find((item) => item.id === effect.holdingId);
     if (!holding) return 'No se puede deshacer: falta el activo.';
     holding.quantity = roundQty(holding.quantity - effect.quantityDelta);
-    if (holding.quantity < -1e-8) return 'No se puede deshacer porque el activo ya no tiene esa cantidad.';
+    if (holding.quantity < -QUANTITY_TOLERANCE) return 'No se puede deshacer porque el activo ya no tiene esa cantidad.';
     if (holding.quantity < 0) holding.quantity = 0;
     if (effect.costBasisDelta != null && holding.costBasis != null) {
       holding.costBasis = roundMoney(holding.costBasis - effect.costBasisDelta);

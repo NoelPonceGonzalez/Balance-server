@@ -36,6 +36,7 @@ import {
   type MovementSnap,
   type MovementType,
 } from '../domain/finance.js';
+import { sameMoney } from '../domain/precision.js';
 
 type Session = mongoose.ClientSession;
 
@@ -374,7 +375,7 @@ export async function correctBalanceInSession(session: Session, userId: string, 
   if (!account) throw new HttpError(404, 'Esa cuenta no existe.');
   const currency = String(account.currency || 'EUR').toUpperCase();
   const delta = roundMoney(target - account.balance);
-  if (!FIAT_BALANCE.has(currency) || Math.abs(delta) < 0.005) {
+  if (!FIAT_BALANCE.has(currency) || sameMoney(delta, 0)) {
     const now = new Date();
     const trace = !FIAT_BALANCE.has(currency) && target !== account.balance
       ? { $push: { balanceCorrections: { at: now, from: account.balance, to: target, currency, eurPerUnit: account.eurPerUnit ?? null } } }
@@ -1213,7 +1214,7 @@ async function outsideMoves(userId: string, accountId: string, from: string, tod
     const effects = row.effects as { applied?: boolean; accountDeltas?: { accountId: string; amount: number }[] } | null;
     if (!effects?.applied) continue;
     const delta = roundMoney((effects.accountDeltas || []).filter((item) => String(item.accountId) === accountId).reduce((sum, item) => sum + Number(item.amount || 0), 0));
-    if (Math.abs(delta) < 0.005) continue;
+    if (sameMoney(delta, 0)) continue;
     const item: OutsideMove = {
       id: `move:${String(row._id)}`,
       name: row.description?.trim() || MOVE_LABEL[row.type] || 'Movimiento',
