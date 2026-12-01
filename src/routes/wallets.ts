@@ -6,6 +6,8 @@ import { asDay, asId, asMoney, asPicture, asText } from '../validate.js';
 import { walletSeries } from '../services/wallet-series.js';
 import { Account } from '../models/Account.js';
 import { idempotencyOf, idempotentTransaction, sendOutcome } from '../services/idempotency.js';
+import { importWallet, readImportPlan } from '../services/wallet-import.js';
+import { syncInvestPlans } from '../services/invest-watch.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -33,6 +35,18 @@ router.get(
   asyncRoute(async (req, res) => {
     const wallets = await Wallet.find({ userId: owner(req as AuthRequest) }).sort({ createdAt: 1 });
     res.json({ wallets });
+  }),
+);
+
+/** RF2 (3.E): captura de cartera revisada, aplicada entera o nada, una sola vez. */
+router.post(
+  '/import',
+  asyncRoute(async (req, res) => {
+    const userId = owner(req as AuthRequest);
+    const plan = readImportPlan((req.body || {}) as Record<string, unknown>);
+    const outcome = await importWallet(userId, plan, idempotencyOf(req, 'POST /api/wallets/import', plan));
+    await syncInvestPlans(userId);
+    sendOutcome(res, outcome);
   }),
 );
 
