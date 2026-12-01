@@ -226,7 +226,7 @@ export async function createMovementOnce(userId: string, input: MovementInput, i
 }
 
 /** De dónde viene un movimiento. Una orden límite ejecutada lleva su orden: como mucho un movimiento por orden (RF1). */
-export type MovementOrigin = { source: 'manual' } | { source: 'limit'; limitOrderId: string };
+export type MovementOrigin = { source: 'manual' } | { source: 'limit'; limitOrderId: string } | { source: 'balance' };
 
 /**
  * Alta dentro de una transacción ya abierta (la del llamante). Mismas reglas y mismos cálculos que el alta normal;
@@ -237,8 +237,9 @@ export async function insertMovement(
   userId: string,
   input: MovementInput,
   origin: MovementOrigin = { source: 'manual' },
+  options: { includeArchived?: boolean } = {},
 ): Promise<SavedMovement> {
-    const books = await loadBooks(userId, session);
+    const books = await loadBooks(userId, session, options.includeArchived === true);
     assertCurrency(books, input);
     const fingerprint = movementFingerprint({
       accountId: input.accountId,
@@ -344,6 +345,52 @@ export async function updateMovementOnce(userId: string, id: string, input: Move
   });
   await recordSnapshot(userId);
   return saved;
+}
+
+/**
+ * Monedas en las que un ajuste de saldo es neutro para la renta (el informe fiscal las trata como dinero, no como
+ * cripto: `FIAT` de `client/src/lib/tax-report.ts`). En el resto, el ajuste se leería como entrada o salida de cripto.
+ */
+const FIAT_BALANCE = new Set(['EUR', 'USD', 'GBP', 'CHF']);
+
+export type BalanceCorrection = { movementId: string | null; balance: number };
+
+/**
+ * RF3: corregir a mano el saldo de una cuenta («el saldo es X») dentro de la transacción del llamante.
+ * En moneda fiat se apunta como `adjustment` del libro (sube o baja la diferencia, `source: 'balance'`): queda rastro,
+ * se puede deshacer borrando el ajuste y no cuenta como aportación ni como rentabilidad. El saldo final es el pedido.
+ * En otras monedas (BTC, USDT…) se escribe directo como antes, hasta decidir cómo debe verlo la renta (B030).
+ * Sin diferencia no se apunta nada, pero el saldo queda confirmado hoy (`balanceUpdatedAt`), como antes.
+ */
+export async function correctBalanceInSession(session: Session, userId: string, accountId: string, target: number): Promise<BalanceCorrection> {
+  const account = await Account.findOne({ _id: accountId, userId }).session(session);
+  if (!account) throw new HttpError(404, 'Esa cuenta no existe.');
+  const currency = String(account.currency || 'EUR').toUpperCase();
+  const delta = roundMoney(target - account.balance);
+  if (!FIAT_BALANCE.has(currency) || Math.abs(delta) < 0.005) {
+    await Account.updateOne({ _id: accountId, userId }, { $set: { balance: target, balanceUpdatedAt: new Date() } }).session(session);
+    return { movementId: null, balance: target };
+  }
+  const saved = await insertMovement(
+    session,
+    userId,
+    {
+      type: 'adjustment',
+      date: todayKey(await timezoneOf(userId)),
+      amount: Math.abs(delta),
+      currency,
+      eurPerUnit: currency === 'EUR' ? null : account.eurPerUnit ?? null,
+      category: '',
+      description: 'Saldo corregido',
+      accountId,
+      direction: delta > 0 ? 'in' : 'out',
+      applyToBalances: true,
+      confirmDuplicate: true,
+    },
+    { source: 'balance' },
+    { includeArchived: true },
+  );
+  return { movementId: saved.id, balance: roundMoney(account.balance + delta) };
 }
 
 export type SavedSwap = { sell: SavedMovement; buy: SavedMovement };

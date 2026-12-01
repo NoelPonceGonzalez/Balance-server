@@ -4,6 +4,8 @@ import { authenticateToken, requireGate, type AuthRequest } from '../middleware/
 import { asyncRoute, HttpError } from '../http.js';
 import { asDay, asId, asMoney, asPicture, asText } from '../validate.js';
 import { walletSeries } from '../services/wallet-series.js';
+import { Account } from '../models/Account.js';
+import { idempotencyOf, idempotentTransaction, sendOutcome } from '../services/idempotency.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -24,15 +26,6 @@ function readEntry(body: Record<string, unknown>) {
     origin: asText(body.origin, direction === 'in' ? 'De dónde entra' : 'A dónde va', 80, false),
     image: asPicture(body.image),
   };
-}
-
-async function forAccount(userId: string, accountId: string, name: string) {
-  const id = asId(accountId, 'La cartera');
-  let wallet = await Wallet.findOne({ userId, accountId: id });
-  if (!wallet) {
-    wallet = await Wallet.create({ userId, accountId: id, name, openingBalance: 0, entries: [] });
-  }
-  return wallet;
 }
 
 router.get(
@@ -57,10 +50,22 @@ router.get(
 router.post(
   '/:accountId/entries',
   asyncRoute(async (req, res) => {
-    const wallet = await forAccount(owner(req as AuthRequest), String(req.params.accountId), asText(req.body?.accountName, 'La cartera', 80, false) || 'Cartera');
-    wallet.entries.push(readEntry(req.body || {}));
-    await wallet.save();
-    res.status(201).json({ wallet });
+    const userId = owner(req as AuthRequest);
+    const accountId = asId(req.params.accountId, 'La cartera') as string;
+    const name = asText(req.body?.accountName, 'La cartera', 80, false) || 'Cartera';
+    const entry = readEntry(req.body || {});
+    // B027: un apunte suma o resta al efectivo que se enseña. Con clave, un reintento no lo apunta dos veces;
+    // y solo en una cuenta propia (antes se aceptaba cualquier id).
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/wallets/${accountId}/entries`, { name, entry }), 201, async (session) => {
+      const owned = await Account.exists({ _id: accountId, userId }).session(session);
+      if (!owned) throw new HttpError(404, 'Esa cuenta no existe.');
+      let wallet = await Wallet.findOne({ userId, accountId }).session(session);
+      if (!wallet) [wallet] = await Wallet.create([{ userId, accountId, name, openingBalance: 0, entries: [] }], { session });
+      wallet.entries.push(entry);
+      await wallet.save({ session });
+      return { wallet: wallet.toObject() };
+    });
+    sendOutcome(res, outcome);
   }),
 );
 

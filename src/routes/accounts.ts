@@ -6,6 +6,8 @@ import { authenticateToken, requireGate, type AuthRequest } from '../middleware/
 import { asyncRoute, HttpError } from '../http.js';
 import { asClass, asCurrency, asId, asKind, asMoney, asRate, asSections, asText, asTracking } from '../validate.js';
 import { recordSnapshot } from '../services/ledger.js';
+import { createAccountOnce, createSplitOnce, editAccountOnce } from '../services/accounts.js';
+import { idempotencyOf, sendOutcome } from '../services/idempotency.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -26,9 +28,9 @@ router.get(
 router.post(
   '/',
   asyncRoute(async (req, res) => {
+    const userId = owner(req as AuthRequest);
     const currency = asCurrency(req.body?.currency || 'EUR');
-    const account = await Account.create({
-      userId: owner(req as AuthRequest),
+    const draft = {
       name: asText(req.body?.name, 'El nombre', 80),
       platform: asText(req.body?.platform, 'La plataforma', 80),
       kind: asKind(req.body?.kind),
@@ -38,9 +40,8 @@ router.post(
       eurPerUnit: asRate(req.body?.eurPerUnit, currency),
       notes: asText(req.body?.notes, 'Las notas', 2000, false),
       publicAddress: asText(req.body?.publicAddress, 'La dirección', 200, false),
-    });
-    await recordSnapshot(owner(req as AuthRequest));
-    res.status(201).json({ account });
+    };
+    sendOutcome(res, await createAccountOnce(userId, draft, idempotencyOf(req, 'POST /api/accounts', draft)));
   }),
 );
 
@@ -63,64 +64,35 @@ router.post(
     const liquid = asMoney(req.body?.liquid ?? 0, 'El líquido', true);
     if (liquid === 0 && lines.length === 0) throw new HttpError(400, 'Pon el líquido o alguna inversión.');
     const tracking = lines.length > 0 ? 'positions' : asTracking(req.body?.tracking || 'balance');
-    const account = await Account.create({
-      userId,
-      name,
-      platform,
-      kind,
-      tracking,
-      currency: 'EUR',
-      balance: liquid,
-      notes: '',
-      publicAddress: '',
-    });
-    const now = new Date();
-    for (const line of lines) {
-      await Holding.create({
-        userId,
-        accountId: account._id,
-        name: line.name,
-        symbol: '',
-        assetClass: line.assetClass,
-        currency: 'EUR',
-        quantity: 1,
-        unitMarketValue: line.amount,
-        valuedAt: now,
-        priceSource: 'manual',
-        followMarket: line.assetClass === 'crypto' || line.assetClass === 'etf' || line.assetClass === 'stock',
-        amountIsTotal: line.assetClass === 'crypto' || line.assetClass === 'etf' || line.assetClass === 'stock',
-        costBasis: null,
-      });
-    }
-    await recordSnapshot(userId);
-    res.status(201).json({ id: String(account._id) });
+    const draft = { name, platform, kind, tracking, liquid, lines };
+    sendOutcome(res, await createSplitOnce(userId, draft, idempotencyOf(req, 'POST /api/accounts/split', draft)));
   }),
 );
 
 router.patch(
   '/:id',
   asyncRoute(async (req, res) => {
-    const account = await Account.findOne({ _id: asId(req.params.id, 'La cuenta'), userId: owner(req as AuthRequest) });
-    if (!account) throw new HttpError(404, 'Esa cuenta no existe.');
-    if (req.body?.name != null) account.name = asText(req.body.name, 'El nombre', 80);
-    if (req.body?.platform != null) account.platform = asText(req.body.platform, 'La plataforma', 80);
-    if (req.body?.kind != null) account.kind = asKind(req.body.kind);
-    if (req.body?.tracking != null) account.tracking = asTracking(req.body.tracking);
-    if (req.body?.currency != null) account.currency = asCurrency(req.body.currency);
-    if (req.body?.balance != null) {
-      account.balance = asMoney(req.body.balance, 'El saldo', true);
-      account.balanceUpdatedAt = new Date();
-    }
+    const userId = owner(req as AuthRequest);
+    const id = asId(req.params.id, 'La cuenta') as string;
+    const current = await Account.findOne({ _id: id, userId }).select('currency eurPerUnit').lean();
+    if (!current) throw new HttpError(404, 'Esa cuenta no existe.');
+    const fields: Record<string, unknown> = {};
+    if (req.body?.name != null) fields.name = asText(req.body.name, 'El nombre', 80);
+    if (req.body?.platform != null) fields.platform = asText(req.body.platform, 'La plataforma', 80);
+    if (req.body?.kind != null) fields.kind = asKind(req.body.kind);
+    if (req.body?.tracking != null) fields.tracking = asTracking(req.body.tracking);
+    if (req.body?.currency != null) fields.currency = asCurrency(req.body.currency);
     if (req.body?.eurPerUnit != null || req.body?.currency != null) {
-      account.eurPerUnit = asRate(req.body?.eurPerUnit ?? account.eurPerUnit, account.currency);
+      fields.eurPerUnit = asRate(req.body?.eurPerUnit ?? current.eurPerUnit, (fields.currency as string | undefined) ?? current.currency);
     }
-    if (req.body?.notes != null) account.notes = asText(req.body.notes, 'Las notas', 2000, false);
-    if (req.body?.publicAddress != null) account.publicAddress = asText(req.body.publicAddress, 'La dirección', 200, false);
-    if (req.body?.archived != null) account.archived = Boolean(req.body.archived);
-    if (req.body?.sections != null) account.sections = asSections(req.body.sections);
-    await account.save();
-    await recordSnapshot(owner(req as AuthRequest));
-    res.json({ account });
+    if (req.body?.notes != null) fields.notes = asText(req.body.notes, 'Las notas', 2000, false);
+    if (req.body?.publicAddress != null) fields.publicAddress = asText(req.body.publicAddress, 'La dirección', 200, false);
+    if (req.body?.archived != null) fields.archived = Boolean(req.body.archived);
+    if (req.body?.sections != null) fields.sections = asSections(req.body.sections);
+    // RF3: el saldo ya no se sobrescribe: se corrige a través del libro (ajuste), en la misma transacción.
+    const balance = req.body?.balance != null ? asMoney(req.body.balance, 'El saldo', true) : undefined;
+    const changes = { fields, ...(balance != null ? { balance } : {}) };
+    sendOutcome(res, await editAccountOnce(userId, id, changes, idempotencyOf(req, `PATCH /api/accounts/${id}`, changes)));
   }),
 );
 
