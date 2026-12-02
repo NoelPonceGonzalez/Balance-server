@@ -5,46 +5,12 @@ import { Extra } from '../models/Extra.js';
 import { Holding } from '../models/Holding.js';
 import { pricedHistory } from './skins.js';
 import { dailyEuroPrices } from './story.js';
+import { combineSeries, type SeriesPoint, type Track } from '../domain/wallet-series.js';
 
-export interface SeriesPoint {
-  day: string;
-  eur: number;
-}
-
-interface Track {
-  values: Map<string, number>;
-  current: number;
-}
+export { combineSeries, type SeriesPoint };
 
 const cache = new Map<string, { at: number; points: SeriesPoint[] }>();
 
-export function combineSeries(lines: Track[], today: string): SeriesPoint[] {
-  const days = new Set<string>([today]);
-  for (const line of lines) {
-    for (const day of line.values.keys()) {
-      if (day <= today) days.add(day);
-    }
-  }
-  const ordered = [...days].sort();
-  const carried = lines.map(() => 0);
-  const started = lines.map(() => false);
-  const out: SeriesPoint[] = [];
-  for (const day of ordered) {
-    let sum = 0;
-    lines.forEach((line, index) => {
-      if (day === today) {
-        carried[index] = line.current;
-        started[index] = true;
-      } else if (line.values.has(day)) {
-        carried[index] = line.values.get(day) || 0;
-        started[index] = true;
-      }
-      if (started[index]) sum += carried[index];
-    });
-    if (started.some(Boolean)) out.push({ day, eur: roundMoney(sum) });
-  }
-  return out;
-}
 
 function daysBetween(from: Date, today: string): number {
   const start = Date.parse(`${today}T00:00:00Z`);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { combineSeries } from './wallet-series.ts';
+// Solo la parte pura: importar el servicio cargaría la configuración real (MONGODB_URI) y su guarda de bases.
+import { combineSeries } from '../domain/wallet-series.ts';
 
 describe('gráfica de una cartera', () => {
   it('suma cada apartado y arrastra el último precio hasta hoy', () => {
