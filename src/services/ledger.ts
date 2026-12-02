@@ -38,6 +38,7 @@ import {
   type MovementType,
 } from '../domain/finance.js';
 import { sameMoney } from '../domain/precision.js';
+import { PERIOD_TYPES, periodProblem, type MovementPeriod } from '../domain/period.js';
 
 type Session = mongoose.ClientSession;
 
@@ -160,6 +161,8 @@ export interface MovementInput {
   fee?: number | null;
   applyToBalances: boolean;
   confirmDuplicate?: boolean;
+  /** 5.H.2: periodo informativo de un ingreso o gasto agrupado. Ausente = no se toca al editar; null = se quita. */
+  period?: MovementPeriod | null;
 }
 
 function draftOf(input: MovementInput): MovementDraft {
@@ -244,6 +247,7 @@ export async function insertMovement(
 ): Promise<SavedMovement> {
     const books = await loadBooks(userId, session, options.includeArchived === true);
     assertCurrency(books, input);
+    assertPeriod(input.period ?? null, input);
     const fingerprint = movementFingerprint({
       accountId: input.accountId,
       type: input.type,
@@ -264,6 +268,7 @@ export async function insertMovement(
         {
           userId,
           ...input,
+          period: input.period ?? undefined,
           currency: input.currency.toUpperCase(),
           fingerprint,
           ...origin,
@@ -273,6 +278,24 @@ export async function insertMovement(
       { session },
     );
     return { id: String(doc._id), warning: applied.effects.warning || null };
+}
+
+/** 5.H.2: mismas reglas para el alta y la edición, se llame desde la ruta o desde otro servicio. */
+function assertPeriod(period: MovementPeriod | null, input: MovementInput) {
+  if (!period) return;
+  const problem = periodProblem(period, input.date, input.type);
+  if (problem) throw new HttpError(400, problem, 'invalid_period');
+}
+
+/**
+ * Periodo que queda tras editar: el que manda la edición; si no manda ninguno, el que ya tenía, salvo que
+ * el movimiento deje de ser ingreso o gasto (entonces ya no resume nada y se quita).
+ */
+function periodAfterEdit(stored: unknown, input: MovementInput): MovementPeriod | null {
+  if (input.period !== undefined) return input.period;
+  if (!PERIOD_TYPES.has(input.type)) return null;
+  const raw = stored as { kind?: string; from?: string; to?: string } | null | undefined;
+  return raw?.kind && raw.from && raw.to ? { kind: raw.kind as MovementPeriod['kind'], from: raw.from, to: raw.to } : null;
 }
 
 export async function updateMovement(userId: string, id: string, input: MovementInput): Promise<SavedMovement> {
@@ -329,6 +352,8 @@ export async function updateMovementInSession(session: Session, userId: string, 
   if (!current) throw new HttpError(404, 'Ese movimiento no existe.');
   assertLimitMoveEdit(current, input);
   await assertNoNewArchived(session, userId, current, input);
+  const period = periodAfterEdit(current.get('period'), input);
+  assertPeriod(period, input);
   const books = await loadBooks(userId, session, true);
   const reverted = revertEffects(books, readEffects(current.effects));
   if ('error' in reverted) throw new HttpError(400, reverted.error);
@@ -338,6 +363,7 @@ export async function updateMovementInSession(session: Session, userId: string, 
   await persistBooks(userId, books, applied.books, session);
   current.set({
     ...input,
+    period: period ?? undefined,
     currency: input.currency.toUpperCase(),
     fingerprint: movementFingerprint({
       accountId: input.accountId,

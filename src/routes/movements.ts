@@ -6,6 +6,8 @@ import { asDay, asId, asMoney, asOptionalMoney, asText, asTicker, asType } from 
 import { createMovementOnce, createSwapOnce, deleteMovementOnce, updateMovementOnce, type MovementInput } from '../services/ledger.js';
 import { idempotencyOf, sendOutcome } from '../services/idempotency.js';
 import { syncInvestPlans } from '../services/invest-watch.js';
+import { findOverlaps } from '../services/quick-entry.js';
+import { PERIOD_KINDS, PERIOD_TYPES, type MovementPeriod } from '../domain/period.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -17,6 +19,16 @@ function owner(req: AuthRequest) {
 
 function escaped(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** 5.H.2: forma del periodo. Las reglas de fechas (semana, mes, fecha contable) las aplica el libro. */
+function readPeriod(raw: unknown): MovementPeriod | null {
+  if (raw == null || raw === '') return null;
+  if (typeof raw !== 'object') throw new HttpError(400, 'El periodo no es válido.', 'invalid_period');
+  const value = raw as Record<string, unknown>;
+  const kind = value.kind as MovementPeriod['kind'];
+  if (!PERIOD_KINDS.includes(kind)) throw new HttpError(400, 'El periodo tiene que ser una semana, un mes o unas fechas.', 'invalid_period');
+  return { kind, from: asDay(value.from, 'El inicio del periodo'), to: asDay(value.to, 'El final del periodo') };
 }
 
 function readInput(body: Record<string, unknown>): MovementInput {
@@ -43,6 +55,8 @@ function readInput(body: Record<string, unknown>): MovementInput {
     fee: asOptionalMoney(body.fee, 'La comisión'),
     applyToBalances: apply,
     confirmDuplicate: Boolean(body.confirmDuplicate),
+    // Sin `period` en el cuerpo no se toca el que tuviera (editar desde la hoja normal lo conserva).
+    ...(body.period !== undefined ? { period: readPeriod(body.period) } : {}),
   };
 }
 
@@ -89,6 +103,28 @@ router.get(
     const page = paging ? Math.max(Number.isFinite(askedPage) && askedPage > 0 ? Math.floor(askedPage) : 0, 0) : 0;
     const movements = await Movement.find(filter).sort({ date: -1, createdAt: -1 }).skip(page * pageSize).limit(pageSize);
     res.json({ movements, ...(paging ? { complete: movements.length < pageSize } : {}) });
+  }),
+);
+
+/** 5.H.5: solo lectura. Qué otros movimientos de la misma cuenta, tipo y categoría cubren ese periodo. */
+router.get(
+  '/overlap',
+  asyncRoute(async (req, res) => {
+    const userId = owner(req as AuthRequest);
+    const type = String(req.query.type || '');
+    if (!PERIOD_TYPES.has(type)) throw new HttpError(400, 'Solo un ingreso o un gasto puede resumir un periodo.');
+    const from = asDay(req.query.from, 'El inicio del periodo');
+    const to = asDay(req.query.to, 'El final del periodo');
+    if (from > to) throw new HttpError(400, 'El periodo tiene que empezar antes de terminar.', 'invalid_period');
+    const overlaps = await findOverlaps(userId, {
+      accountId: asId(req.query.accountId, 'La cuenta') as string,
+      type: type as 'income' | 'expense',
+      category: asText(req.query.category, 'La categoría', 80, false),
+      from,
+      to,
+      excludeId: asId(req.query.excludeId, 'El movimiento', false),
+    });
+    res.json(overlaps);
   }),
 );
 

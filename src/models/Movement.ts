@@ -29,6 +29,19 @@ const MovementSchema = new mongoose.Schema(
     // Tique personal del que sale este gasto (3.F). Borrar o editar el gasto actualiza el justificante.
     receiptId: { type: mongoose.Schema.Types.ObjectId, ref: 'PatReceipt', required: false },
     effects: { type: mongoose.Schema.Types.Mixed, default: null },
+    // 5.H.2: periodo que resume un ingreso o gasto agrupado. Solo informativo: la fecha contable es `date`.
+    // Campo aditivo: los movimientos que no lo tienen siguen igual.
+    period: {
+      type: new mongoose.Schema(
+        {
+          kind: { type: String, enum: ['week', 'month', 'custom'], required: true },
+          from: { type: String, required: true },
+          to: { type: String, required: true },
+        },
+        { _id: false },
+      ),
+      required: false,
+    },
   },
   { timestamps: true },
 );
