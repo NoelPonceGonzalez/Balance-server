@@ -10,6 +10,20 @@ export interface SplitExpense {
   amount: number;
   /** Vacío: se reparte entre todas las personas que siguen en el plan. */
   splitAmong?: string[];
+  /** 5.G: partes exactas por persona (importes o porcentajes ya resueltos). Sin ellas, reparto a partes iguales. */
+  shares?: { id: string; amount: number }[];
+}
+
+/** 5.G: partes explícitas válidas (todas de personas del grupo y que suman el gasto exacto), en céntimos. */
+function explicitShares(amount: number, shares: { id: string; amount: number }[] | undefined, known: Set<string>): Map<string, number> | null {
+  if (!shares || shares.length === 0) return null;
+  const out = new Map<string, number>();
+  for (const share of shares) {
+    if (!known.has(share.id)) return null;
+    out.set(share.id, (out.get(share.id) || 0) + cents(share.amount));
+  }
+  const total = [...out.values()].reduce((sum, value) => sum + value, 0);
+  return total === amount ? out : null;
 }
 
 export interface SplitResult {
@@ -89,7 +103,7 @@ export interface BudgetBoard {
 /** Lo que lleva cada uno al llegar, menos su parte de los gastos que cuentan. Lo de fuera no baja el presupuesto. */
 export function budgetOf(
   members: { id: string; pocket: number }[],
-  expenses: { amount: number; splitAmong?: string[]; counts?: boolean }[],
+  expenses: { amount: number; splitAmong?: string[]; counts?: boolean; shares?: { id: string; amount: number }[] }[],
 ): BudgetBoard {
   const ids = members.map((member) => member.id);
   const known = new Set(ids);
@@ -98,6 +112,11 @@ export function budgetOf(
     if (expense.counts === false) continue;
     const amount = cents(expense.amount);
     if (amount <= 0) continue;
+    const exact = explicitShares(amount, expense.shares, known);
+    if (exact) {
+      for (const [id, share] of exact) used.set(id, (used.get(id) || 0) + share);
+      continue;
+    }
     const chosen = (expense.splitAmong || []).filter((id) => known.has(id));
     const targets = chosen.length > 0 ? chosen : ids;
     for (const [id, share] of give(amount, targets, () => 0)) used.set(id, (used.get(id) || 0) + share);
@@ -123,21 +142,24 @@ export function splitTrip(members: SplitPerson[], expenses: SplitExpense[]): Spl
     spent.set(member.id, 0);
   }
   let totalSpent = 0;
-  const slices: { amount: number; targets: string[] }[] = [];
+  const slices: { amount: number; targets: string[]; exact: Map<string, number> | null }[] = [];
   for (const expense of expenses) {
     const amount = cents(expense.amount);
     if (amount <= 0) continue;
     totalSpent += amount;
     if (known.has(expense.paidBy)) spent.set(expense.paidBy, (spent.get(expense.paidBy) || 0) + amount);
     const chosen = (expense.splitAmong || []).filter((id) => known.has(id));
-    slices.push({ amount, targets: chosen.length > 0 ? chosen : ids });
+    slices.push({ amount, targets: chosen.length > 0 ? chosen : ids, exact: explicitShares(amount, expense.shares, known) });
   }
   const credit = (id: string) => (contributed.get(id) || 0) + (spent.get(id) || 0);
   const owed = new Map<string, number>(ids.map((id) => [id, 0]));
   const add = (amount: number, targets: string[]) => {
     for (const [id, share] of give(amount, targets, credit)) owed.set(id, (owed.get(id) || 0) + share);
   };
-  for (const slice of slices) add(slice.amount, slice.targets);
+  for (const slice of slices) {
+    if (slice.exact) for (const [id, share] of slice.exact) owed.set(id, (owed.get(id) || 0) + share);
+    else add(slice.amount, slice.targets);
+  }
   add([...contributed.values()].reduce((sum, value) => sum + value, 0), ids);
   const people = members.map((member) => {
     const put = contributed.get(member.id) || 0;

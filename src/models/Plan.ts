@@ -51,11 +51,24 @@ const PlanSchema = new mongoose.Schema(
             charge: { type: String, enum: ['none', 'pending', 'done'], default: 'none' },
             chargeAccountId: { type: mongoose.Schema.Types.ObjectId, default: null },
             chargeMovementId: { type: String, default: '', maxlength: 32 },
+            // 5.G: reparto por importes o porcentajes, ya resuelto en partes exactas (suman el gasto). Sin partes,
+            // reparto a partes iguales entre `splitAmong` (o todos), como siempre.
+            splitMode: { type: String, enum: ['equal', 'amounts', 'percent'], required: false },
+            shares: {
+              type: [new mongoose.Schema({ userId: { type: mongoose.Schema.Types.ObjectId, required: true }, amount: { type: Number, required: true }, percent: { type: Number, required: false } }, { _id: false })],
+              default: undefined,
+            },
           },
           { _id: true },
         ),
       ],
       default: [],
+    },
+    // 5.G: contexto del grupo (pareja, viaje, amigos…) y presupuestos compartidos por categoría. Aditivos.
+    sharedContext: { type: String, enum: ['couple', 'trip', 'friends', 'group', 'home', 'event', 'goal'], required: false },
+    sharedBudgets: {
+      type: [new mongoose.Schema({ category: { type: String, required: true, maxlength: 24 }, amount: { type: Number, required: true } }, { _id: false })],
+      default: undefined,
     },
     tripStatus: { type: String, enum: ['active', 'settling', 'done'], default: 'active' },
     tripClosedAt: { type: Date, default: null },

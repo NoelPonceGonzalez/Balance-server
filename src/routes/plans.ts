@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { Router } from 'express';
 import { Plan } from '../models/Plan.js';
 import { budgetOf, netsAfterConfirmed, splitTrip, transfersOf } from '../domain/split.js';
+import { CONTEXT_LABEL, SHARED_CONTEXTS, partialPayment, preservesNets, sharedBudget, simplifyDebts, splitShares, toCents, type SharedContext, type SplitRule } from '../domain/together.js';
 import { Account } from '../models/Account.js';
 import { User } from '../models/User.js';
 import { Notification } from '../models/Notification.js';
@@ -46,7 +47,7 @@ function countsInBudget(value: unknown): boolean {
 
 function splitOf(plan: {
   members?: { userId: unknown; name: string; color: string; contributed?: number; pocket?: number }[];
-  tripExpenses?: { paidBy: unknown; amount: number; splitAmong?: unknown[]; counts?: boolean }[];
+  tripExpenses?: { paidBy: unknown; amount: number; splitAmong?: unknown[]; counts?: boolean; shares?: { userId: unknown; amount: number }[] | null }[];
   settlements?: { status?: string; fromId: unknown; toId: unknown; amount: number }[];
 }) {
   const members = plan.members || [];
@@ -62,6 +63,7 @@ function splitOf(plan: {
       paidBy: String(expense.paidBy),
       amount: expense.amount,
       splitAmong: (expense.splitAmong || []).map((id) => String(id)),
+      shares: sharesOf(expense),
     })),
   );
   const budget = budgetOf(
@@ -70,6 +72,7 @@ function splitOf(plan: {
       amount: expense.amount,
       splitAmong: (expense.splitAmong || []).map((id) => String(id)),
       counts: countsInBudget(expense.counts),
+      shares: sharesOf(expense),
     })),
   );
   const confirmed = (plan.settlements || []).filter((row) => row.status === 'confirmed');
@@ -80,6 +83,39 @@ function splitOf(plan: {
     amount: row.amount,
   })));
   return { ...live, people, transfers: transfersOf(people), budget };
+}
+
+/** 5.G: partes exactas guardadas de un gasto (importes o porcentajes), en euros. */
+function sharesOf(expense: { shares?: { userId: unknown; amount: number }[] | null }): { id: string; amount: number }[] | undefined {
+  return expense.shares && expense.shares.length ? expense.shares.map((share) => ({ id: String(share.userId), amount: share.amount })) : undefined;
+}
+
+/**
+ * 5.G: reparto pedido para un gasto. A partes iguales (o sin indicar) sigue el camino de siempre (`splitAmong` y su
+ * política de céntimos); por importes o porcentajes se resuelve aquí en partes exactas que suman el gasto.
+ */
+function readSplit(plan: { members: { userId: unknown }[] }, amount: number, raw: unknown): { splitMode: 'amounts' | 'percent'; shares: { userId: string; amount: number; percent?: number }[] } | null {
+  if (raw == null || raw === '') return null;
+  if (typeof raw !== 'object') throw new HttpError(400, 'El reparto no es válido.', 'invalid_split');
+  const value = raw as Record<string, unknown>;
+  if (value.mode === 'equal' || value.mode == null) return null;
+  if (value.mode !== 'amounts' && value.mode !== 'percent') throw new HttpError(400, 'El reparto tiene que ser a partes iguales, por importes o por porcentajes.', 'invalid_split');
+  const values = (value.values || {}) as Record<string, unknown>;
+  const numbers: Record<string, number> = {};
+  for (const [id, part] of Object.entries(values)) {
+    memberId(plan, id, 'Quién entra en el gasto');
+    const number = Number(part);
+    if (!Number.isFinite(number)) throw new HttpError(400, 'Cada parte tiene que ser un número.', 'invalid_split');
+    numbers[id] = number;
+  }
+  const rule: SplitRule = value.mode === 'amounts' ? { mode: 'amounts', values: numbers } : { mode: 'percent', values: numbers };
+  const order = plan.members.map((item) => String(item.userId));
+  const result = splitShares(toCents(amount), rule, order);
+  if (!result.ok) throw new HttpError(400, result.error, 'invalid_split');
+  return {
+    splitMode: value.mode,
+    shares: [...result.shares].filter(([, cents]) => cents > 0).map(([userId, cents]) => ({ userId, amount: cents / 100, ...(value.mode === 'percent' ? { percent: numbers[userId] } : {}) })),
+  };
 }
 
 function tripPhase(plan: { tripStatus?: string }): 'active' | 'settling' | 'done' {
@@ -791,6 +827,7 @@ router.post(
         charge = 'pending';
       }
     }
+    const split = readSplit(plan, amount, body.split);
     plan.tripExpenses.push({
       name,
       amount,
@@ -798,7 +835,8 @@ router.post(
       paidByName: payer?.name || '',
       category: expenseKind(body.category),
       counts: countsInBudget(body.counts),
-      splitAmong: expenseAmong(plan, body.splitAmong),
+      splitAmong: split ? split.shares.map((share) => share.userId) : expenseAmong(plan, body.splitAmong),
+      ...(split ? { splitMode: split.splitMode, shares: split.shares } : {}),
       date: todayKey(user?.timezone || 'Europe/Madrid'),
       receipt,
       charge,
@@ -863,7 +901,25 @@ router.patch(
       row.paidByName = plan.members.find((item) => String(item.userId) === paidBy)?.name || row.paidByName || '';
       row.set('category', expenseKind(body.category));
       row.set('counts', countsInBudget(body.counts));
-      row.set('splitAmong', expenseAmong(plan, body.splitAmong));
+      // 5.G: un reparto nuevo manda; sin él, los porcentajes se recalculan con el importe nuevo y los importes fijos
+      // tienen que seguir sumando el gasto (si no, se pide rehacer el reparto: nunca se ajusta en silencio).
+      const previousMode = row.get('splitMode') as string | undefined;
+      const previous = (row.get('shares') || []) as { userId: unknown; amount: number; percent?: number }[];
+      let split = readSplit(plan, amount, body.split);
+      if (!split && body.split == null && previousMode === 'percent' && previous.length) {
+        split = readSplit(plan, amount, { mode: 'percent', values: Object.fromEntries(previous.map((share) => [String(share.userId), share.percent ?? 0])) });
+      } else if (!split && body.split == null && previousMode === 'amounts' && previous.length && toCents(previous.reduce((sum, share) => sum + share.amount, 0)) !== toCents(amount)) {
+        throw new HttpError(400, 'El gasto se repartía por importes y ya no suman el total: rehaz el reparto.', 'split_mismatch');
+      }
+      if (split) {
+        row.set('splitAmong', split.shares.map((share) => share.userId));
+        row.set('splitMode', split.splitMode);
+        row.set('shares', split.shares);
+      } else if (body.split != null || !previousMode) {
+        row.set('splitAmong', expenseAmong(plan, body.splitAmong));
+        row.set('splitMode', undefined);
+        row.set('shares', undefined);
+      }
       await plan.save({ session });
       return { ok: true as const, charged: charged && moneyChanges };
     });
@@ -932,6 +988,10 @@ router.post(
 
 async function leaveReparto(plan: Awaited<ReturnType<typeof loadTrip>>, userId: string) {
   if (tripPhase(plan) !== 'active') throw new HttpError(400, 'Este reparto está en liquidación. El creador puede reabrirlo si hay que corregir algo.');
+  // 5.G: con partes por importes o porcentajes, salir cambiaría lo que deben los demás sin que nadie lo decida.
+  if (plan.tripExpenses.some((expense) => ((expense.get('shares') || []) as { userId: unknown }[]).some((share) => String(share.userId) === userId))) {
+    throw new HttpError(400, 'Tienes una parte asignada en gastos repartidos por importes o porcentajes. Cambia esos repartos antes de salir.', 'leave_has_shares');
+  }
   const member = plan.members.find((item) => String(item.userId) === userId);
   const name = member?.name || 'Alguien';
   for (const expense of plan.tripExpenses) {
@@ -1002,9 +1062,11 @@ function hideReceipts(plan: { userId?: unknown; toObject: () => Record<string, u
   return {
     ...raw,
     tripExpenses: expenses.map((expense) => {
-      const row = expense as { charge?: string; paidBy?: unknown; receipt?: string };
+      const row = expense as { charge?: string; paidBy?: unknown; receipt?: string; chargeAccountId?: unknown; chargeMovementId?: string };
       const forViewer = row.charge === 'pending' && String(row.paidBy) === viewerId;
-      return { ...row, receipt: forViewer ? row.receipt || '' : '' };
+      // 5.G (privacidad): el banco y el movimiento del cargo solo los ve quien pagó.
+      const own = String(row.paidBy) === viewerId;
+      return { ...row, receipt: forViewer ? row.receipt || '' : '', chargeAccountId: own ? row.chargeAccountId ?? null : null, chargeMovementId: own ? row.chargeMovementId || '' : '' };
     }),
   };
 }
@@ -1144,13 +1206,39 @@ router.post(
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
     // B027: el paso de la liquidación con clave y transacción; el aviso solo sale una vez, tras confirmar.
-    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${String(req.params.id)}/liquidacion/${String(req.params.sid)}/pagado`, {}), 200, async (session) => {
+    // 5.G: `amount` opcional = pago parcial. Lo pagado se separa en su propia liquidación (a confirmar) y el resto
+    // sigue pendiente; el total no cambia, así que nada se puede cobrar dos veces.
+    const partialRaw = ((req.body || {}) as Record<string, unknown>).amount;
+    const partial = partialRaw == null || partialRaw === '' ? null : asMoney(partialRaw, 'Lo pagado');
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${String(req.params.id)}/liquidacion/${String(req.params.sid)}/pagado`, partial == null ? {} : { amount: partial }), 200, async (session) => {
       const plan = await loadTrip(userId, String(req.params.id), session);
       if (tripPhase(plan) !== 'settling') throw new HttpError(400, 'El reparto no está en liquidación.');
-      const row = loadSettlement(plan, String(req.params.sid || ''));
+      let row = loadSettlement(plan, String(req.params.sid || ''));
       if (String(row.fromId) !== userId) throw new HttpError(403, 'Solo quien tiene que pagar puede indicarlo.');
       if (row.status !== 'pending' && row.status !== 'disputed') throw new HttpError(400, 'Este pago no se puede marcar ahora.');
       const now = new Date();
+      if (partial != null && toCents(partial) !== toCents(row.amount)) {
+        const split = partialPayment(toCents(row.amount), toCents(partial));
+        if (!split.ok) throw new HttpError(400, split.error, 'invalid_partial');
+        row.amount = split.remaining / 100;
+        row.status = 'pending';
+        row.statusAt = now;
+        row.events.push({ at: now, userId, action: 'created', note: `Queda pendiente tras un pago parcial de ${moneyLabel(split.reported / 100)}.` });
+        plan.settlements.push({
+          fromId: row.fromId,
+          toId: row.toId,
+          amount: split.reported / 100,
+          status: 'pending',
+          openedAt: now,
+          statusAt: now,
+          paymentReportedAt: null,
+          confirmedAt: null,
+          reminded24: false,
+          reminded72: false,
+          events: [{ at: now, userId, action: 'created', note: 'Pago parcial.' }],
+        });
+        row = plan.settlements[plan.settlements.length - 1];
+      }
       row.status = 'awaiting_confirmation';
       row.paymentReportedAt = now;
       row.statusAt = now;
@@ -1238,6 +1326,93 @@ router.post(
       await tell(planId, [fromId], `${actor} no ha recibido ${amount}`, `En «${planName}» el pago sigue abierto.`);
     }
     sendOutcome(res, { ...outcome, body: { ok: true } });
+  }),
+);
+
+/**
+ * 5.G (Together): vista del grupo para quien la pide. Solo miembros (loadTrip). Por persona: lo que pagó, su parte,
+ * su saldo, lo liquidado y lo pendiente; presupuesto compartido (confirmado frente a pendiente); y una propuesta
+ * informativa de pagos mínimos que conserva los saldos (no cambia nada). Nunca bancos, movimientos ni tiques de otros.
+ */
+router.get(
+  '/:id/juntos',
+  asyncRoute(async (req, res) => {
+    const userId = owner(req as AuthRequest);
+    const plan = await loadTrip(userId, String(req.params.id));
+    const split = splitOf(plan);
+    const settled = (plan.settlements || []);
+    const byPerson = split.people.map((person) => {
+      const out = settled.filter((row) => String(row.fromId) === person.id);
+      const into = settled.filter((row) => String(row.toId) === person.id);
+      const sumOf = (rows: { status: string; amount: number }[], status: string[]) => rows.filter((row) => status.includes(row.status)).reduce((acc, row) => acc + toCents(row.amount), 0) / 100;
+      return {
+        id: person.id,
+        name: person.name,
+        color: person.color,
+        me: person.id === userId,
+        paid: person.spent,
+        contributed: person.contributed,
+        share: person.share,
+        net: person.net,
+        paidOut: sumOf(out, ['confirmed']),
+        received: sumOf(into, ['confirmed']),
+        pendingOut: sumOf(out, ['pending', 'awaiting_confirmation', 'disputed']),
+        pendingIn: sumOf(into, ['pending', 'awaiting_confirmation', 'disputed']),
+      };
+    });
+    const nets = split.people.map((person) => ({ id: person.id, net: toCents(person.net) }));
+    const proposal = simplifyDebts(nets);
+    const open = settled.filter((row) => row.status !== 'confirmed').length;
+    const context = (plan.get('sharedContext') as SharedContext | undefined) || 'trip';
+    res.json({
+      id: String(plan._id),
+      name: plan.name,
+      context,
+      contextLabel: CONTEXT_LABEL[context],
+      status: tripPhase(plan),
+      creator: String(plan.userId) === userId,
+      people: byPerson,
+      totalSpent: split.totalSpent,
+      proposal: {
+        transfers: proposal.map((row) => ({ ...row, amount: row.amount / 100, from: memberName(plan, row.fromId), to: memberName(plan, row.toId) })),
+        preservesNets: preservesNets(nets, proposal),
+        currentOpen: open,
+        informative: true,
+      },
+      budget: sharedBudget(
+        ((plan.get('sharedBudgets') || []) as { category: string; amount: number }[]).map((item) => ({ category: item.category, amount: item.amount })),
+        plan.tripExpenses.map((expense) => ({ category: expense.category || 'Otro', amount: expense.amount, pending: expense.get('charge') === 'pending', counts: countsInBudget(expense.counts) })),
+      ).map((row) => ({ ...row, budget: row.budget == null ? null : row.budget / 100, confirmed: row.confirmed / 100, pending: row.pending / 100, left: row.left == null ? null : row.left / 100 })),
+    });
+  }),
+);
+
+/** 5.G: contexto del grupo y presupuestos por categoría. Solo quien lo creó. Fijar valores: repetir no duplica. */
+router.patch(
+  '/:id/juntos',
+  asyncRoute(async (req, res) => {
+    const userId = owner(req as AuthRequest);
+    const plan = await loadTrip(userId, String(req.params.id));
+    if (String(plan.userId) !== userId) throw new HttpError(403, 'Solo quien creó el grupo puede cambiarlo.');
+    const body = (req.body || {}) as Record<string, unknown>;
+    if (body.context != null) {
+      if (!SHARED_CONTEXTS.includes(body.context as SharedContext)) throw new HttpError(400, 'Ese tipo de grupo no existe.', 'invalid_context');
+      plan.set('sharedContext', body.context);
+    }
+    if (body.budgets != null) {
+      if (!Array.isArray(body.budgets) || body.budgets.length > 20) throw new HttpError(400, 'Los presupuestos no son válidos.');
+      const seen = new Set<string>();
+      const budgets = body.budgets.map((item) => {
+        const value = (item || {}) as Record<string, unknown>;
+        const category = expenseKind(value.category) || 'Otro';
+        if (seen.has(category)) throw new HttpError(400, `La categoría ${category} está repetida.`);
+        seen.add(category);
+        return { category, amount: asMoney(value.amount, 'El presupuesto') };
+      });
+      plan.set('sharedBudgets', budgets);
+    }
+    await plan.save();
+    res.json({ ok: true });
   }),
 );
 
