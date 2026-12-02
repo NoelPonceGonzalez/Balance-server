@@ -22,7 +22,7 @@
     "dotenv": "^17.2.3",
     "express": "^4.21.2",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.8.4",
+    "mongoose": "^8.24.7",
     "nodemailer": "^10.2.1",
     "socket.io-client": "^4.8.4",
     "socket.io-msgpack-parser": "^3.0.2",
@@ -37,11 +37,16 @@
     "@types/nodemailer": "^8.0.2",
     "@types/web-push": "^3.6.4",
     "cross-env": "^7.0.3",
+    "mongodb-memory-server": "^11.4.0",
     "nodemon": "^3.1.14",
     "tsx": "^4.21.0",
     "typescript": "^5.8.2"
   },
   "engines": {
     "node": ">=22.12.0 <23"
+  },
+  "overrides": {
+    "ws": "8.23.1",
+    "cross-spawn": "7.1.2"
   }
 }
