@@ -15,6 +15,7 @@ import { WealthItem } from '../models/WealthItem.js';
 import { Budget } from '../models/Budget.js';
 import { Category } from '../models/Category.js';
 import { FixedMeta } from '../models/FixedMeta.js';
+import { Import } from '../models/Import.js';
 
 export async function deleteUserData(userId: string): Promise<void> {
   const mine = { userId };
@@ -35,6 +36,7 @@ export async function deleteUserData(userId: string): Promise<void> {
     Budget.deleteMany(mine),
     Category.deleteMany(mine),
     FixedMeta.deleteMany(mine),
+    Import.deleteMany(mine),
   ]);
   await User.deleteOne({ _id: userId });
 }

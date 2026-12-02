@@ -29,6 +29,10 @@ const MovementSchema = new mongoose.Schema(
     // Tique personal del que sale este gasto (3.F). Borrar o editar el gasto actualiza el justificante.
     receiptId: { type: mongoose.Schema.Types.ObjectId, ref: 'PatReceipt', required: false },
     effects: { type: mongoose.Schema.Types.Mixed, default: null },
+    // 5.E: lote de importación del que sale (source 'import') e identidad de su fila (id del banco o archivo+fila).
+    // Índice único parcial: la misma fila no entra dos veces aunque dos importaciones lleguen a la vez.
+    importId: { type: mongoose.Schema.Types.ObjectId, ref: 'PatImport', required: false },
+    importKey: { type: String, required: false },
     // 5.B.6: retención de un dividendo (informativa, misma moneda). `amount` sigue siendo lo cobrado (neto).
     withholding: { type: Number, required: false },
     // MACROFASE 03 (2.1): significado financiero elegido por el usuario (ver domain/flows.ts). Sin él, se deduce.
@@ -55,6 +59,12 @@ MovementSchema.index({ userId: 1, date: -1 });
 MovementSchema.index(
   { limitOrderId: 1 },
   { unique: true, name: 'limit_order_unique', partialFilterExpression: { limitOrderId: { $type: 'objectId' } } },
+);
+
+// 5.E: una fila importada (por id del banco o por archivo + fila) entra como mucho una vez por usuario.
+MovementSchema.index(
+  { userId: 1, importKey: 1 },
+  { unique: true, name: 'import_key_unique', partialFilterExpression: { importKey: { $type: 'string' } } },
 );
 
 export const Movement = mongoose.model('PatMovement', MovementSchema, 'pat_movements');

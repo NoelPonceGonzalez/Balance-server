@@ -237,7 +237,12 @@ export async function createMovementOnce(userId: string, input: MovementInput, i
 }
 
 /** De dónde viene un movimiento. Una orden límite ejecutada lleva su orden: como mucho un movimiento por orden (RF1). */
-export type MovementOrigin = { source: 'manual' } | { source: 'limit'; limitOrderId: string } | { source: 'balance' } | { source: 'receipt'; receiptId: string };
+export type MovementOrigin =
+  | { source: 'manual' }
+  | { source: 'limit'; limitOrderId: string }
+  | { source: 'balance' }
+  | { source: 'receipt'; receiptId: string }
+  | { source: 'import'; importId: string; importKey: string };
 
 /**
  * Alta dentro de una transacción ya abierta (la del llamante). Mismas reglas y mismos cálculos que el alta normal;
