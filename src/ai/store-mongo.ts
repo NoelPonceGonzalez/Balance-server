@@ -8,6 +8,7 @@
 import mongoose from 'mongoose';
 import { AiBudgetCounter, AiReservation } from '../models/AiBudget.js';
 import { AiUsage } from '../models/AiUsage.js';
+import { requireIndexes } from '../services/required-indexes.js';
 import { scopesFor, type BudgetLedger, type ReserveInput, type ReserveResult } from './budget.js';
 import type { UsageRecord, UsageSink } from './usage.js';
 
@@ -19,6 +20,9 @@ const isDuplicate = (error: unknown) => (error as { code?: number })?.code === 1
 
 export class MongoBudgetLedger implements BudgetLedger {
   async reserve(input: ReserveInput): Promise<ReserveResult> {
+    // Sin el índice único de la clave, dos contadores del mismo periodo partirían el límite: no se reserva (el
+    // gateway lo trata como presupuesto no verificable y no hace la llamada).
+    await requireIndexes(AiBudgetCounter, ['key_1']);
     const scopes = scopesFor(input);
     const done: { key: string; amount: number }[] = [];
     const rollback = async () => {

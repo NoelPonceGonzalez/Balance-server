@@ -10,6 +10,7 @@ import { Notification } from '../../models/Notification.js';
 import { SmartEvent } from '../../models/SmartEvent.js';
 import { User } from '../../models/User.js';
 import { sendToUser } from '../../services/push.js';
+import { requireIndexes } from '../../services/required-indexes.js';
 import { AiError } from '../errors.js';
 import { serverFinanceSource } from '../context/source.js';
 import { aiGateway } from '../runtime.js';
@@ -54,6 +55,8 @@ export const mongoSmartStore: SmartStore = {
     return { known: new Set(keys.map((row) => row.dedupeKey)), sentToday, lastByCategory, hasAny: keys.length > 0 };
   },
   async record(userId, row) {
+    // La deduplicación depende del índice único (usuario, clave): sin él no se registra ni se avisa.
+    await requireIndexes(SmartEvent, ['userId_1_dedupeKey_1']);
     try {
       await SmartEvent.create({ userId, dedupeKey: row.candidate.dedupeKey, category: row.candidate.category, status: row.status, title: row.candidate.title.slice(0, 160), body: row.body.slice(0, 400), enriched: row.enriched });
       return true;
