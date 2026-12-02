@@ -27,7 +27,7 @@ const ROUTES: [RegExp, string][] = [
   [/pr[oó]xim|calendario|vencim|fij/i, 'upcoming'],
   [/compartid|viaje|grupo/i, 'shared'],
   [/fiscal|renta|hacienda|dividend/i, 'tax_status'],
-  [/si ahorro|si aument|si reduzco|si .* cae|si amortizo|simula/i, 'simulate'],
+  [/si ahorro|si aument|si reduzco|si .* cae|si amortizo|si retiro|si saco|simula|qu[eé] pasar[ií]a/i, 'simulate'],
 ];
 
 function lastUserText(messages: AiMessage[]): string {
@@ -124,8 +124,10 @@ export class MockProvider implements AiProvider {
 function simulateInput(question: string): Record<string, unknown> {
   const amount = Number((question.match(/(\d[\d.]*(?:,\d+)?)\s*(?:€|euros)/i)?.[1] || '0').replace(/\./g, '').replace(',', '.'));
   const pct = Number(question.match(/(\d+(?:,\d+)?)\s*%/)?.[1]?.replace(',', '.') || '0');
-  if (/cae|ca[ií]da|baja/i.test(question)) return { kind: 'drop', pct: pct || 20 };
-  return { kind: 'save', monthly: amount || 300, months: 12 };
+  if (/cae|ca[ií]da|baja/i.test(question)) return { kind: 'market_drop', percent: Math.min(90, Math.max(1, pct || 20)) };
+  if (/amortiz/i.test(question)) return { kind: 'amortize', amount: amount || 1000 };
+  if (/retir|saco|sacar/i.test(question)) return { kind: 'withdraw', amount: amount || 1000 };
+  return { kind: 'save_more', amount: amount || 300 };
 }
 
 /** Valor mínimo que cumple un esquema (para respuestas estructuradas simuladas). */

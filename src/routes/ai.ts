@@ -6,7 +6,12 @@
  *   GET    /api/ai/settings                    preferencias y consentimientos
  *   PATCH  /api/ai/settings                    cambiarlos (consentimiento, retención, avisos inteligentes, descubrimiento)
  *   GET    /api/ai/usage                       consumo propio (estimado frente a informado)
- *   (bloque C) conversaciones, mensajes con streaming y simulaciones
+ *   GET    /api/ai/context                     resumen determinista de tus datos (sin IA, siempre disponible)
+ *   POST   /api/ai/simulate                    simulación determinista (sin IA, no cambia nada)
+ *   GET    /api/ai/conversations               conversaciones propias (recientes)
+ *   GET    /api/ai/conversations/:id           una conversación
+ *   DELETE /api/ai/conversations[/:id]         borrar una o todas
+ *   POST   /api/ai/ask                         pregunta al asistente; respuesta en streaming (text/event-stream)
  */
 import { Router, type Response } from 'express';
 import mongoose from 'mongoose';
@@ -15,7 +20,14 @@ import { asyncRoute, HttpError, rateLimit } from '../http.js';
 import { AiSettings } from '../models/AiAccess.js';
 import { AiUsage } from '../models/AiUsage.js';
 import { publicConfig } from '../ai/config.js';
-import { publicError } from '../ai/errors.js';
+import { AiError, publicError } from '../ai/errors.js';
+import { redact, untrusted } from '../ai/redact.js';
+import type { AiErrorCode } from '../ai/types.js';
+import { ask } from '../ai/assistant/loop.js';
+import { guard } from '../ai/assistant/policy.js';
+import { runTool, SnapshotCache } from '../ai/context/tools.js';
+import { serverFinanceSource } from '../ai/context/source.js';
+import { AiConversation, CONVERSATION_MAX_MESSAGES } from '../models/AiConversation.js';
 import { aiConfig, aiGateway, CONSENT_VERSION } from '../ai/runtime.js';
 import { MICRO } from '../ai/cost.js';
 
@@ -40,7 +52,7 @@ export async function settingsOf(userId: string) {
   return {
     consent: { granted: Boolean(doc?.consent?.granted && doc.consent.version === CONSENT_VERSION), at: doc?.consent?.at ?? null, version: CONSENT_VERSION },
     includeShared: doc?.includeShared ?? true,
-    retentionDays: doc?.retentionDays ?? 90,
+    retentionDays: doc?.retentionDays ?? 30,
     smart: {
       enabled: doc?.smart?.enabled ?? false,
       categories: doc?.smart?.categories ?? SMART_CATEGORIES,
@@ -142,6 +154,129 @@ router.get('/usage', asyncRoute(async (req, res) => {
     remaining: status.remaining,
     note: 'Coste estimado con los precios públicos del catálogo; el proveedor no informa el coste en cada respuesta.',
   });
+}));
+
+const perUser = (req: unknown) => (req as AuthRequest).userId || 'x';
+
+/** Lo que Balance sabe sin IA: las mismas herramientas, sin modelo. Funciona aunque la inteligencia esté apagada. */
+export const CONTEXT_TOOLS = ['overview', 'net_worth', 'liquidity', 'savings', 'budgets', 'goals', 'portfolio', 'upcoming'];
+
+router.get('/context', rateLimit(30, 60_000, perUser), asyncRoute(async (req, res) => {
+  const userId = owner(req as AuthRequest);
+  const settings = await settingsOf(userId);
+  const ctx = { userId, includeShared: settings.includeShared, source: serverFinanceSource };
+  const cache = new SnapshotCache();
+  const results = [];
+  for (const name of CONTEXT_TOOLS) {
+    const outcome = await runTool(ctx, name, {}, cache);
+    if (!outcome.ok) throw new HttpError(503, outcome.error || 'No se pudieron leer tus datos.');
+    results.push(outcome.result);
+  }
+  res.json({ results });
+}));
+
+router.post('/simulate', rateLimit(60, 60_000, perUser), asyncRoute(async (req, res) => {
+  const userId = owner(req as AuthRequest);
+  const settings = await settingsOf(userId);
+  const outcome = await runTool({ userId, includeShared: settings.includeShared, source: serverFinanceSource }, 'simulate', req.body || {});
+  if (!outcome.ok) throw new HttpError(400, outcome.error || 'Simulación no válida.');
+  res.json(outcome.result);
+}));
+
+function validId(id: string) {
+  if (!mongoose.isValidObjectId(id)) throw new HttpError(404, 'Conversación no encontrada.');
+  return new mongoose.Types.ObjectId(id);
+}
+
+router.get('/conversations', asyncRoute(async (req, res) => {
+  const userId = new mongoose.Types.ObjectId(owner(req as AuthRequest));
+  const rows = await AiConversation.find({ userId }).sort({ updatedAt: -1 }).limit(30).select('title updatedAt messages.role').lean();
+  res.json({ conversations: rows.map((row) => ({ id: String(row._id), title: row.title, updatedAt: row.updatedAt, messages: (row.messages || []).length })) });
+}));
+
+router.get('/conversations/:id', asyncRoute(async (req, res) => {
+  const userId = new mongoose.Types.ObjectId(owner(req as AuthRequest));
+  const row = await AiConversation.findOne({ _id: validId(String(req.params.id)), userId }).lean();
+  if (!row) throw new HttpError(404, 'Conversación no encontrada.');
+  res.json({ id: String(row._id), title: row.title, updatedAt: row.updatedAt, expiresAt: row.expiresAt, messages: row.messages });
+}));
+
+router.delete('/conversations/:id', asyncRoute(async (req, res) => {
+  const userId = new mongoose.Types.ObjectId(owner(req as AuthRequest));
+  const out = await AiConversation.deleteOne({ _id: validId(String(req.params.id)), userId });
+  if (!out.deletedCount) throw new HttpError(404, 'Conversación no encontrada.');
+  res.json({ ok: true });
+}));
+
+router.delete('/conversations', asyncRoute(async (req, res) => {
+  const userId = new mongoose.Types.ObjectId(owner(req as AuthRequest));
+  const out = await AiConversation.deleteMany({ userId });
+  res.json({ ok: true, deleted: out.deletedCount });
+}));
+
+/**
+ * Pregunta al asistente. Antes de abrir el streaming se comprueba todo lo que puede fallar sin coste (pregunta,
+ * conversación propia, disponibilidad, consentimiento); después, cada evento sale como `event: …` + `data: JSON`.
+ * Si el cliente cierra la conexión, la consulta al proveedor se cancela.
+ */
+router.post('/ask', rateLimit(20, 60_000, perUser), asyncRoute(async (req, res) => {
+  const userId = owner(req as AuthRequest);
+  const body = (req.body || {}) as Record<string, unknown>;
+  const question = typeof body.question === 'string' ? body.question.trim() : '';
+  if (!question || question.length > 1000) throw new HttpError(400, 'Escribe una pregunta (máximo 1000 caracteres).');
+  const conversationId = body.conversationId == null || body.conversationId === '' ? null : validId(String(body.conversationId));
+  const settings = await settingsOf(userId);
+  const conversation = conversationId ? await AiConversation.findOne({ _id: conversationId, userId: new mongoose.Types.ObjectId(userId) }).lean() : null;
+  if (conversationId && !conversation) throw new HttpError(404, 'Conversación no encontrada.');
+  const gateway = aiGateway();
+  const status = await gateway.status(userId);
+  if (!guard(question)) {
+    const reason = status.feature.assistant.reason as AiErrorCode | null;
+    if (reason) return sendAiError(res, new AiError(reason));
+    if (status.mode === 'live' && !status.consent) return sendAiError(res, new AiError('no_consent'));
+  }
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+  const controller = new AbortController();
+  res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+  const send = (event: string, data: unknown) => { if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
+  send('meta', { mode: status.mode, demo: status.mode === 'demo' });
+  try {
+    const history = (conversation?.messages || [])
+      .filter((message) => message.kind === 'question' || message.kind === 'answer')
+      .map((message) => ({ role: message.role as 'user' | 'assistant', text: message.text }));
+    const result = await ask({
+      gateway, userId, question, history, includeShared: settings.includeShared, source: serverFinanceSource,
+      limits: { maxToolRounds: aiConfig().limits.maxToolRounds, maxToolCalls: aiConfig().limits.maxToolCalls },
+      signal: controller.signal,
+      onEvent: (event) => send(event.type, event),
+    });
+    const at = new Date();
+    const answer = {
+      role: 'assistant' as const, text: (result.text || 'Sin respuesta.').slice(0, 8000), at, kind: result.kind,
+      sources: result.sources, ungrounded: result.ungrounded, demo: result.demo,
+    };
+    let id: string | null = conversationId ? String(conversationId) : null;
+    if (settings.retentionDays > 0) {
+      const asked = { role: 'user' as const, text: redact(question).text, at, kind: 'question' as const };
+      const expiresAt = new Date(at.getTime() + settings.retentionDays * 86_400_000);
+      if (conversationId) {
+        await AiConversation.updateOne({ _id: conversationId, userId: new mongoose.Types.ObjectId(userId) }, { $push: { messages: { $each: [asked, answer], $slice: -CONVERSATION_MAX_MESSAGES } }, $set: { expiresAt } });
+      } else {
+        const created = await AiConversation.create({ userId: new mongoose.Types.ObjectId(userId), title: untrusted(redact(question).text, 60), messages: [asked, answer], expiresAt });
+        id = String(created._id);
+      }
+    }
+    send('done', { conversationId: id, saved: settings.retentionDays > 0, message: answer, suggestions: result.suggestions, limited: result.limited });
+  } catch (error) {
+    const body = publicError(error);
+    send('error', { code: body.code, message: body.message });
+  } finally {
+    if (!res.writableEnded) res.end();
+  }
 }));
 
 export default router;

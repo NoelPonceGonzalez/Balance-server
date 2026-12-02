@@ -29,7 +29,7 @@ const AiSettingsSchema = new mongoose.Schema(
     /** Incluir la posición propia en planes compartidos (nunca datos de otros participantes). */
     includeShared: { type: Boolean, default: true },
     /** Días que se guardan las conversaciones (0 = no se guardan). */
-    retentionDays: { type: Number, default: 90, min: 0, max: 365 },
+    retentionDays: { type: Number, default: 30, min: 0, max: 365 },
     /** Avisos inteligentes: apagados hasta que el usuario los active. */
     smart: {
       enabled: { type: Boolean, default: false },
