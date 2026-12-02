@@ -1,0 +1,471 @@
+{
+  "note": "Capturas de cartera representativas (sintéticas: no son capturas reales). Las usa el cliente (wallet-import-plan.test.ts) para comprobar el plan y el servidor (wallet-import-capture.integration.ts) para aplicarlo. Copia idéntica en server/src/test/fixtures/.",
+  "today": "2026-12-02",
+  "accounts": [
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaa01",
+      "name": "Binance",
+      "platform": "Binance",
+      "kind": "exchange",
+      "tracking": "positions",
+      "balance": 1000,
+      "currency": "EUR"
+    },
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaa02",
+      "name": "Banco",
+      "platform": "Banco",
+      "kind": "bank",
+      "tracking": "balance",
+      "balance": 5000,
+      "currency": "EUR"
+    },
+    {
+      "id": "aaaaaaaaaaaaaaaaaaaaaa03",
+      "name": "Ledger",
+      "platform": "Ledger",
+      "kind": "wallet",
+      "tracking": "positions",
+      "balance": 0,
+      "currency": "EUR"
+    }
+  ],
+  "book": [
+    {
+      "_id": "bbbbbbbbbbbbbbbbbbbbbb01",
+      "accountId": "aaaaaaaaaaaaaaaaaaaaaa01",
+      "name": "Bitcoin",
+      "symbol": "BTC",
+      "currency": "EUR",
+      "quantity": 0.01,
+      "unitMarketValue": 50000,
+      "costBasis": 400,
+      "quoteSource": "coingecko",
+      "quoteId": "bitcoin"
+    },
+    {
+      "_id": "bbbbbbbbbbbbbbbbbbbbbb02",
+      "accountId": "aaaaaaaaaaaaaaaaaaaaaa03",
+      "name": "Ethereum",
+      "symbol": "ETH",
+      "currency": "EUR",
+      "quantity": 1,
+      "unitMarketValue": 3000,
+      "costBasis": 2000,
+      "quoteSource": "coingecko",
+      "quoteId": "ethereum"
+    },
+    {
+      "_id": "bbbbbbbbbbbbbbbbbbbbbb03",
+      "accountId": "aaaaaaaaaaaaaaaaaaaaaa03",
+      "name": "Bitcoin",
+      "symbol": "BTC",
+      "currency": "EUR",
+      "quantity": 0.5,
+      "unitMarketValue": 50000,
+      "costBasis": 15000,
+      "quoteSource": "coingecko",
+      "quoteId": "bitcoin"
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "compra con el efectivo de la cuenta y efectivo observado",
+      "chosen": "aaaaaaaaaaaaaaaaaaaaaa01",
+      "lines": [
+        {
+          "key": "l1",
+          "name": "Bitcoin",
+          "amount": "750",
+          "gain": "",
+          "assetClass": "crypto"
+        },
+        {
+          "key": "l2",
+          "name": "Saldo disponible",
+          "amount": "750",
+          "gain": "",
+          "assetClass": "cash"
+        }
+      ],
+      "after": {
+        "accounts": {
+          "aaaaaaaaaaaaaaaaaaaaaa01": 750
+        },
+        "holdings": {
+          "bbbbbbbbbbbbbbbbbbbbbb01": 0.015
+        },
+        "movements": 1
+      },
+      "expected": {
+        "account": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaa01"
+        },
+        "lines": [
+          {
+            "holdingId": "bbbbbbbbbbbbbbbbbbbbbb01",
+            "expectedQuantity": 0.01,
+            "quantity": 0.015,
+            "change": "buy",
+            "spentEur": 250,
+            "funding": "cash"
+          }
+        ],
+        "flows": [],
+        "cash": 750
+      }
+    },
+    {
+      "name": "la moneda viene de otra cartera propia: pregunta antes",
+      "chosen": "aaaaaaaaaaaaaaaaaaaaaa01",
+      "lines": [
+        {
+          "key": "l1",
+          "name": "Ethereum",
+          "amount": "3000",
+          "gain": "",
+          "assetClass": "crypto"
+        }
+      ],
+      "expected": {
+        "kind": "ask-origin",
+        "homes": [
+          "bbbbbbbbbbbbbbbbbbbbbb02"
+        ]
+      }
+    },
+    {
+      "name": "traspaso desde otra cartera propia (confirmado): captura parcial, lo demás no se toca",
+      "chosen": "aaaaaaaaaaaaaaaaaaaaaa01",
+      "origin": "move",
+      "lines": [
+        {
+          "key": "l1",
+          "name": "Ethereum",
+          "amount": "3000",
+          "gain": "",
+          "assetClass": "crypto"
+        }
+      ],
+      "after": {
+        "accounts": {
+          "aaaaaaaaaaaaaaaaaaaaaa01": 1000,
+          "aaaaaaaaaaaaaaaaaaaaaa03": 0
+        },
+        "holdings": {
+          "bbbbbbbbbbbbbbbbbbbbbb01": 0.01,
+          "bbbbbbbbbbbbbbbbbbbbbb02": 0
+        },
+        "created": 1,
+        "movements": 1
+      },
+      "expected": {
+        "account": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaa01"
+        },
+        "lines": [
+          {
+            "new": {
+              "name": "Ethereum",
+              "symbol": "ETH",
+              "assetClass": "crypto",
+              "currency": "EUR",
+              "quoteSource": "coingecko",
+              "quoteId": "ethereum"
+            },
+            "quantity": 1,
+            "change": "transfer",
+            "fromHoldingId": "bbbbbbbbbbbbbbbbbbbbbb02",
+            "spentEur": 3000
+          }
+        ],
+        "flows": []
+      }
+    },
+    {
+      "name": "dinero nuevo (regalo): aportación + compra",
+      "chosen": "aaaaaaaaaaaaaaaaaaaaaa01",
+      "giftKeys": {
+        "l1": true
+      },
+      "lines": [
+        {
+          "key": "l1",
+          "name": "Solana",
+          "amount": "300",
+          "gain": "",
+          "assetClass": "crypto"
+        }
+      ],
+      "after": {
+        "accounts": {
+          "aaaaaaaaaaaaaaaaaaaaaa01": 1000
+        },
+        "created": 1,
+        "movements": 2
+      },
+      "expected": {
+        "account": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaa01"
+        },
+        "lines": [
+          {
+            "new": {
+              "name": "Solana",
+              "symbol": "SOL",
+              "assetClass": "crypto",
+              "currency": "EUR"
+            },
+            "quantity": 1,
+            "unitMarketValue": 300,
+            "change": "buy",
+            "spentEur": 300,
+            "funding": "new"
+          }
+        ],
+        "flows": []
+      }
+    },
+    {
+      "name": "el dinero sale de otra cuenta propia: traspaso + compra, sin aportación",
+      "chosen": "aaaaaaaaaaaaaaaaaaaaaa01",
+      "cameFrom": "aaaaaaaaaaaaaaaaaaaaaa02",
+      "lines": [
+        {
+          "key": "l1",
+          "name": "Cardano",
+          "amount": "200",
+          "gain": "",
+          "assetClass": "crypto"
+        }
+      ],
+      "after": {
+        "accounts": {
+          "aaaaaaaaaaaaaaaaaaaaaa01": 1000,
+          "aaaaaaaaaaaaaaaaaaaaaa02": 4800
+        },
+        "created": 1,
+        "movements": 2
+      },
+      "expected": {
+        "account": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaa01"
+        },
+        "lines": [
+          {
+            "new": {
+              "name": "Cardano",
+              "symbol": "ADA",
+              "assetClass": "crypto",
+              "currency": "EUR"
+            },
+            "quantity": 1,
+            "unitMarketValue": 200,
+            "change": "buy",
+            "spentEur": 200,
+            "funding": {
+              "fromAccountId": "aaaaaaaaaaaaaaaaaaaaaa02"
+            }
+          }
+        ],
+        "flows": []
+      }
+    },
+    {
+      "name": "venta cobrada: baja la moneda y sube el efectivo",
+      "chosen": "aaaaaaaaaaaaaaaaaaaaaa01",
+      "lines": [
+        {
+          "key": "l1",
+          "name": "Bitcoin",
+          "amount": "100",
+          "gain": "",
+          "assetClass": "crypto"
+        },
+        {
+          "key": "l2",
+          "name": "Saldo disponible",
+          "amount": "1400",
+          "gain": "",
+          "assetClass": "cash"
+        }
+      ],
+      "after": {
+        "accounts": {
+          "aaaaaaaaaaaaaaaaaaaaaa01": 1400
+        },
+        "holdings": {
+          "bbbbbbbbbbbbbbbbbbbbbb01": 0.002
+        },
+        "movements": 1
+      },
+      "expected": {
+        "account": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaa01"
+        },
+        "lines": [
+          {
+            "holdingId": "bbbbbbbbbbbbbbbbbbbbbb01",
+            "expectedQuantity": 0.01,
+            "quantity": 0.002,
+            "change": "sell",
+            "receivedEur": 400
+          }
+        ],
+        "flows": [],
+        "cash": 1400
+      }
+    },
+    {
+      "name": "la moneda se ha ido a otra cartera propia (confirmado): traspaso de salida, no venta",
+      "chosen": "aaaaaaaaaaaaaaaaaaaaaa01",
+      "origin": "move",
+      "lines": [
+        {
+          "key": "l1",
+          "name": "Bitcoin",
+          "amount": "0,50",
+          "gain": "",
+          "assetClass": "crypto"
+        }
+      ],
+      "after": {
+        "accounts": {
+          "aaaaaaaaaaaaaaaaaaaaaa01": 1000
+        },
+        "holdings": {
+          "bbbbbbbbbbbbbbbbbbbbbb01": 0,
+          "bbbbbbbbbbbbbbbbbbbbbb03": 0.51
+        },
+        "movements": 1
+      },
+      "expected": {
+        "account": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaa01"
+        },
+        "lines": [
+          {
+            "holdingId": "bbbbbbbbbbbbbbbbbbbbbb01",
+            "expectedQuantity": 0.01,
+            "quantity": 0,
+            "change": "transfer",
+            "toHoldingId": "bbbbbbbbbbbbbbbbbbbbbb03",
+            "spentEur": 500
+          }
+        ],
+        "flows": []
+      }
+    },
+    {
+      "name": "lista de actividad del banco: lo ya apuntado hoy no se repite",
+      "chosen": "aaaaaaaaaaaaaaaaaaaaaa02",
+      "recent": [
+        {
+          "type": "deposit",
+          "date": "2026-12-02",
+          "amount": 1500,
+          "description": "Nómina",
+          "accountId": "aaaaaaaaaaaaaaaaaaaaaa02"
+        }
+      ],
+      "lines": [
+        {
+          "key": "l1",
+          "name": "Transferencia a Binance",
+          "amount": "-200",
+          "gain": "",
+          "assetClass": "cash",
+          "cash": true
+        },
+        {
+          "key": "l2",
+          "name": "Nómina",
+          "amount": "+1500",
+          "gain": "",
+          "assetClass": "cash",
+          "cash": true
+        }
+      ],
+      "after": {
+        "accounts": {
+          "aaaaaaaaaaaaaaaaaaaaaa01": 1200,
+          "aaaaaaaaaaaaaaaaaaaaaa02": 4800
+        },
+        "movements": 1
+      },
+      "expected": {
+        "account": {
+          "id": "aaaaaaaaaaaaaaaaaaaaaa02"
+        },
+        "lines": [],
+        "flows": [
+          {
+            "kind": "transferOut",
+            "amount": 200,
+            "description": "Transferencia a Binance",
+            "otherAccountId": "aaaaaaaaaaaaaaaaaaaaaa01"
+          }
+        ]
+      }
+    },
+    {
+      "name": "cuenta nueva con posición y efectivo",
+      "fresh": {
+        "name": "Kraken",
+        "kind": "exchange",
+        "tracking": "positions"
+      },
+      "lines": [
+        {
+          "key": "l1",
+          "name": "Ethereum",
+          "amount": "6000",
+          "gain": "",
+          "assetClass": "crypto"
+        },
+        {
+          "key": "l2",
+          "name": "Saldo disponible",
+          "amount": "100",
+          "gain": "",
+          "assetClass": "cash"
+        }
+      ],
+      "after": {
+        "newAccountBalance": 100,
+        "created": 1,
+        "movements": 1
+      },
+      "expected": {
+        "account": {
+          "new": {
+            "name": "Kraken",
+            "platform": "Kraken",
+            "kind": "exchange",
+            "tracking": "positions",
+            "currency": "EUR",
+            "balance": 100
+          }
+        },
+        "lines": [
+          {
+            "new": {
+              "name": "Ethereum",
+              "symbol": "ETH",
+              "assetClass": "crypto",
+              "currency": "EUR",
+              "quoteSource": "coingecko",
+              "quoteId": "ethereum"
+            },
+            "quantity": 2,
+            "change": "buy",
+            "spentEur": 6000,
+            "funding": "cash"
+          }
+        ],
+        "flows": [],
+        "cash": 100
+      }
+    }
+  ]
+}
