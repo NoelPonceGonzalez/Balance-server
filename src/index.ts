@@ -23,6 +23,7 @@ import financeRoutes from './routes/finance.js';
 import planningRoutes from './routes/planning.js';
 import importRoutes from './routes/imports.js';
 import aiRoutes from './routes/ai.js';
+import aiInvestRoutes from './routes/ai-invest.js';
 import { startMarketLoop } from './services/market.js';
 import { startReminderLoop } from './services/plan-reminders.js';
 import { startSmartLoop } from './ai/smart/runtime.js';
@@ -77,6 +78,7 @@ app.use('/api/investments', investmentRoutes);
 app.use('/api/finance', financeRoutes);
 app.use('/api/planning', planningRoutes);
 app.use('/api/imports', importRoutes);
+app.use('/api/ai/invest', aiInvestRoutes);
 app.use('/api/ai', aiRoutes);
 
 const clientDist = process.env.CLIENT_DIST?.trim();

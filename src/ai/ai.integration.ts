@@ -23,6 +23,7 @@ const { SmartEvent } = await import('../models/SmartEvent.js');
 const { AiSettings } = await import('../models/AiAccess.js');
 const { mongoSmartStore, smartSweep } = await import('./smart/runtime.js');
 const { deleteUserData } = await import('../services/delete-user.js');
+const { InsightRecord, InvestorProfile } = await import('../models/AiInvest.js');
 
 describe('MACROFASE 04: inteligencia con base de datos', () => {
   before(async () => { await clearTestDatabase(); });
@@ -100,5 +101,18 @@ describe('MACROFASE 04: inteligencia con base de datos', () => {
     await deleteUserData(userId);
     assert.equal(await SmartEvent.countDocuments({ userId: me._id }), 0);
     assert.equal(await AiSettings.countDocuments({ userId: me._id }), 0);
+  });
+
+  it('inversión: una foto por tipo y día, perfil declarado y borrado con la cuenta', async () => {
+    const me = await User.create({ email: 'ai6@balance.test', passwordHash: 'x', name: 'Yo' });
+    const upsert = () => InsightRecord.updateOne({ userId: me._id, kind: 'concentration', day: '2026-12-02' }, { $setOnInsert: { metrics: { top1Share: 0.64 }, rulesVersion: 'r' } }, { upsert: true });
+    await Promise.all([upsert(), upsert(), upsert()].map((job) => job.catch(() => undefined)));
+    assert.equal(await InsightRecord.countDocuments({ userId: me._id }), 1);
+    await InvestorProfile.create({ userId: me._id, risk: 'low', horizonYears: 10 });
+    await assert.rejects(InvestorProfile.create({ userId: me._id, risk: 'low' }));
+    await assert.rejects(new InvestorProfile({ userId: new User()._id, risk: 'extremo' }).validate());
+    await deleteUserData(String(me._id));
+    assert.equal(await InvestorProfile.countDocuments({ userId: me._id }), 0);
+    assert.equal(await InsightRecord.countDocuments({ userId: me._id }), 0);
   });
 });

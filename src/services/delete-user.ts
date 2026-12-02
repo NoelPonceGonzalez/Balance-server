@@ -21,6 +21,7 @@ import { AiBudgetCounter, AiReservation } from '../models/AiBudget.js';
 import { AiConversation } from '../models/AiConversation.js';
 import { AiUsage } from '../models/AiUsage.js';
 import { SmartEvent } from '../models/SmartEvent.js';
+import { InsightRecord, InvestorProfile } from '../models/AiInvest.js';
 
 export async function deleteUserData(userId: string): Promise<void> {
   const mine = { userId };
@@ -47,6 +48,8 @@ export async function deleteUserData(userId: string): Promise<void> {
     AiEntitlement.deleteMany(mine),
     AiConversation.deleteMany(mine),
     SmartEvent.deleteMany(mine),
+    InvestorProfile.deleteMany(mine),
+    InsightRecord.deleteMany(mine),
     AiUsage.deleteMany(mine),
     AiReservation.deleteMany({ userId: String(userId) }),
     AiBudgetCounter.deleteMany({ key: { $regex: `^u:${String(userId).replace(/[^a-f0-9]/gi, '')}:` } }),

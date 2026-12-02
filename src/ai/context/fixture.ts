@@ -42,13 +42,13 @@ export function fixtureContext(options: FixtureOptions = {}): FinancialContext {
     investments: {
       totals: { valueEur: 28034.06, valueComplete: true, unrealizedEur: 3034.06, unrealizedPct: 0.12136, realizedEur: 410.2, dividendsEur: 182.4, interestEur: 0, rewardsEur: 0, withholdingEur: 34.66, totalEur: 3626.66 },
       positions: [
-        { id: 'p1', name: options.positionName ?? 'Fondo indexado mundial', accountId: 'a1', assetClass: 'fund', currency: 'EUR', quantity: 100, valueEur: 18000, costEur: 15500, unrealizedPct: 0.16129 },
+        { id: 'p1', name: options.positionName ?? 'Fondo indexado mundial', accountId: 'a1', assetClass: 'etf', currency: 'EUR', quantity: 100, valueEur: 18000, costEur: 15500, unrealizedPct: 0.16129 },
         { id: 'p2', name: 'Acción Ejemplo SA', accountId: 'a1', assetClass: 'stock', currency: 'USD', quantity: 20, valueEur: 7034.06, costEur: 7000, unrealizedPct: 0.00486 },
         { id: 'p3', name: 'Bitcoin', accountId: 'a2', assetClass: 'crypto', currency: 'EUR', quantity: 0.05, valueEur: 3000, costEur: 2500, unrealizedPct: 0.2 },
         { id: 'p4', name: 'Vendida', accountId: 'a1', assetClass: 'stock', currency: 'EUR', quantity: 0, valueEur: 0, costEur: 0, unrealizedPct: null },
       ],
       exposure: {
-        byClass: { total: 28034.06, unknown: 0, rows: [{ key: 'fund', label: 'Fondos', eur: 18000, share: 0.6421 }, { key: 'stock', label: 'Acciones', eur: 7034.06, share: 0.2509 }, { key: 'crypto', label: 'Cripto', eur: 3000, share: 0.107 }] },
+        byClass: { total: 28034.06, unknown: 0, rows: [{ key: 'etf', label: 'ETF y fondos', eur: 18000, share: 0.6421 }, { key: 'stock', label: 'Acciones', eur: 7034.06, share: 0.2509 }, { key: 'crypto', label: 'Cripto', eur: 3000, share: 0.107 }] },
         byCurrency: { total: 28034.06, unknown: 0, rows: [{ key: 'EUR', label: 'EUR', eur: 21000, share: 0.7491 }, { key: 'USD', label: 'USD', eur: 7034.06, share: 0.2509 }] },
         concentration: { top1: 0.6421, top5: 1, count: 3 },
         unknown: ['Sector', 'Región', 'Emisor'],
