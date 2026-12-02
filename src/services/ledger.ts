@@ -163,6 +163,8 @@ export interface MovementInput {
   confirmDuplicate?: boolean;
   /** 5.H.2: periodo informativo de un ingreso o gasto agrupado. Ausente = no se toca al editar; null = se quita. */
   period?: MovementPeriod | null;
+  /** 5.B.6: retención de un dividendo, informativa (el importe es lo cobrado). Ausente = no se toca al editar. */
+  withholding?: number | null;
 }
 
 function draftOf(input: MovementInput): MovementDraft {

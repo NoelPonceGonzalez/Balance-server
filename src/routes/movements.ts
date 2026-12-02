@@ -57,6 +57,8 @@ function readInput(body: Record<string, unknown>): MovementInput {
     confirmDuplicate: Boolean(body.confirmDuplicate),
     // Sin `period` en el cuerpo no se toca el que tuviera (editar desde la hoja normal lo conserva).
     ...(body.period !== undefined ? { period: readPeriod(body.period) } : {}),
+    // 5.B.6: retención (solo en dividendos y otros cobros de inversión). Informativa: no mueve saldos.
+    ...(body.withholding !== undefined ? { withholding: type === 'reward' ? asOptionalMoney(body.withholding, 'La retención') : null } : {}),
   };
 }
 
