@@ -44,7 +44,7 @@ type Session = mongoose.ClientSession;
 
 const STALE_MS = 7 * 24 * 60 * 60 * 1000;
 
-function snapAccount(doc: {
+export function snapAccount(doc: {
   _id: unknown;
   name: string;
   kind: AccountSnap['kind'];
@@ -66,7 +66,7 @@ function snapAccount(doc: {
   };
 }
 
-function snapHolding(doc: {
+export function snapHolding(doc: {
   _id: unknown;
   accountId: unknown;
   name: string;
@@ -791,6 +791,41 @@ interface CashFlow {
   image?: string;
 }
 
+/**
+ * Lo que el Resumen suma al efectivo de una cuenta sobre su saldo (apuntes de la libreta de la cuenta) y la liquidez
+ * marcada por su plan. Una sola definición para el Resumen y para Wealth (5.A): las dos pantallas dan la misma cifra.
+ */
+export function cashShifts(
+  accounts: { _id: unknown; tracking: string; currency: string; balance: number }[],
+  wallets: { accountId: unknown; entries?: { direction: string; amount: number }[] | null }[],
+  liquidityPlans: Parameters<typeof markedLiquidity>[0][],
+  today: string,
+) {
+  const walletNet = new Map<string, number>();
+  for (const book of wallets) {
+    const net = (book.entries || []).reduce((sum, entry) => sum + (entry.direction === 'in' ? entry.amount : -entry.amount), 0);
+    walletNet.set(String(book.accountId), roundMoney(net));
+  }
+  const markedCash = new Map<string, { balance: number; planId: string; flows: CashFlow[]; fixed: FixedRule[]; touched: boolean }>();
+  for (const plan of liquidityPlans) {
+    const links = ((plan as { linkedAccountIds?: unknown[] }).linkedAccountIds || []).map(String);
+    if (links.length !== 1) continue;
+    const linked = accounts.find((item) => String(item._id) === links[0]);
+    if (!linked || linked.currency !== 'EUR') continue;
+    const marked = markedLiquidity(plan, linked.balance, today, today);
+    markedCash.set(links[0], { balance: marked.balance, planId: String((plan as { _id?: unknown })._id), flows: marked.flows, fixed: marked.fixed, touched: planHasCheck(plan as Parameters<typeof planHasCheck>[0]) });
+  }
+  const shifts = new Map<string, number>();
+  for (const account of accounts) {
+    const id = String(account._id);
+    const marked = markedCash.get(id);
+    const cashIsTheBalance = account.tracking !== 'positions';
+    const noteShift = !cashIsTheBalance || account.currency !== 'EUR' || !(marked != null || account.balance > 0) ? 0 : walletNet.get(id) || 0;
+    shifts.set(id, roundMoney(noteShift));
+  }
+  return { markedCash, shifts };
+}
+
 export async function getDashboard(userId: string, period: string) {
   const [user, accounts, holdingDocs, snapshots, movementDocs, extraDocs, liquidityPlans, wallets] = await Promise.all([
     User.findById(userId).select('timezone'),
@@ -837,20 +872,7 @@ export async function getDashboard(userId: string, period: string) {
   );
   pnl.push(...extraSummary.pnl);
 
-  const walletNet = new Map<string, number>();
-  for (const book of wallets) {
-    const net = (book.entries || []).reduce((sum, entry) => sum + (entry.direction === 'in' ? entry.amount : -entry.amount), 0);
-    walletNet.set(String(book.accountId), roundMoney(net));
-  }
-  const markedCash = new Map<string, { balance: number; planId: string; flows: CashFlow[]; fixed: FixedRule[]; touched: boolean }>();
-  for (const plan of liquidityPlans) {
-    const links = (plan.linkedAccountIds || []).map(String);
-    if (links.length !== 1) continue;
-    const linked = accounts.find((item) => String(item._id) === links[0]);
-    if (!linked || linked.currency !== 'EUR') continue;
-    const marked = markedLiquidity(plan, linked.balance, today, today);
-    markedCash.set(links[0], { balance: marked.balance, planId: String(plan._id), flows: marked.flows, fixed: marked.fixed, touched: planHasCheck(plan) });
-  }
+  const { markedCash, shifts } = cashShifts(accounts, wallets, liquidityPlans, today);
   let cashDelta = 0;
   const accountViews = accounts.map((account) => {
     const id = String(account._id);
@@ -858,10 +880,7 @@ export async function getDashboard(userId: string, period: string) {
     const partial = lines.some((line) => line.eur == null);
     const rawValue = partial ? null : lines.reduce((sum, line) => sum + (line.eur || 0), 0);
     const marked = markedCash.get(id);
-    const cashIsTheBalance = account.tracking !== 'positions';
-    const planShift = 0;
-    const noteShift = !cashIsTheBalance || account.currency !== 'EUR' || !(marked != null || account.balance > 0) ? 0 : walletNet.get(id) || 0;
-    const shift = roundMoney(planShift + noteShift);
+    const shift = shifts.get(id) || 0;
     if (rawValue != null && shift !== 0) cashDelta += shift;
     const valueEur = rawValue == null ? null : roundMoney(rawValue + shift);
     const updated = account.balanceUpdatedAt || account.updatedAt;

@@ -11,6 +11,7 @@ import { Snapshot } from '../models/Snapshot.js';
 import { TrackedListing } from '../models/TrackedListing.js';
 import { User } from '../models/User.js';
 import { Wallet } from '../models/Wallet.js';
+import { WealthItem } from '../models/WealthItem.js';
 
 export async function deleteUserData(userId: string): Promise<void> {
   const mine = { userId };
@@ -27,6 +28,7 @@ export async function deleteUserData(userId: string): Promise<void> {
     SavedOffer.deleteMany(mine),
     TrackedListing.deleteMany(mine),
     CsfloatKey.deleteMany(mine),
+    WealthItem.deleteMany(mine),
   ]);
   await User.deleteOne({ _id: userId });
 }
