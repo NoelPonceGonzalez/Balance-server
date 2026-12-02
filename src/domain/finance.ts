@@ -467,8 +467,12 @@ export function applyMovementToBooks(
 
   const deltas: { accountId: string; amount: number }[] = [];
   const touch = (account: AccountSnap, delta: number) => {
-    account.balance = roundMoney(account.balance + delta);
-    deltas.push({ accountId: account.id, amount: roundMoney(delta) });
+    // D096 (etapa 03, cierre): se guarda el cambio que de verdad se aplicó al saldo. Con importes de más de 2
+    // decimales (p. ej. 9,355 €), `roundMoney(delta)` y el cambio real podían diferir en 1 céntimo por la asimetría del
+    // redondeo de negativos, y deshacer el movimiento dejaba el saldo 1 céntimo movido. El saldo resultante es el mismo.
+    const balance = roundMoney(account.balance + delta);
+    deltas.push({ accountId: account.id, amount: roundMoney(balance - account.balance) });
+    account.balance = balance;
   };
 
   if (movement.type === 'transfer' && movement.holdingId) {
@@ -539,8 +543,10 @@ export function applyMovementToBooks(
       holding.quantity = roundQty(holding.quantity + qty);
       let costDelta: number | null = null;
       if (wasEmpty || holding.costBasis != null) {
-        costDelta = roundMoney(movement.amount);
-        holding.costBasis = roundMoney((holding.costBasis ?? 0) + movement.amount);
+        // D096: el coste guardado en el efecto es el que de verdad se sumó (mismo coste resultante).
+        const costBefore = holding.costBasis ?? 0;
+        holding.costBasis = roundMoney(costBefore + movement.amount);
+        costDelta = roundMoney(holding.costBasis - costBefore);
       }
       return {
         books: next,
