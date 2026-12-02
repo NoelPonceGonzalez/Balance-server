@@ -25,6 +25,7 @@ import importRoutes from './routes/imports.js';
 import aiRoutes from './routes/ai.js';
 import { startMarketLoop } from './services/market.js';
 import { startReminderLoop } from './services/plan-reminders.js';
+import { startSmartLoop } from './ai/smart/runtime.js';
 import { startSkinportFeed } from './services/skinport-feed.js';
 
 const app = express();
@@ -102,6 +103,8 @@ const start = async () => {
   await connectDB();
   startMarketLoop();
   startReminderLoop();
+  // MACROFASE 04: avisos inteligentes (solo quien los activa), en su propio bucle: no retrasa los tradicionales.
+  startSmartLoop();
   startSkinportFeed();
   app.listen(config.port, '0.0.0.0', () => {
     console.log(`✅ Patrimonio API en http://0.0.0.0:${config.port}`);

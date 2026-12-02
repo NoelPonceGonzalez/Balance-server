@@ -16,6 +16,11 @@ import { Budget } from '../models/Budget.js';
 import { Category } from '../models/Category.js';
 import { FixedMeta } from '../models/FixedMeta.js';
 import { Import } from '../models/Import.js';
+import { AiEntitlement, AiSettings } from '../models/AiAccess.js';
+import { AiBudgetCounter, AiReservation } from '../models/AiBudget.js';
+import { AiConversation } from '../models/AiConversation.js';
+import { AiUsage } from '../models/AiUsage.js';
+import { SmartEvent } from '../models/SmartEvent.js';
 
 export async function deleteUserData(userId: string): Promise<void> {
   const mine = { userId };
@@ -37,6 +42,14 @@ export async function deleteUserData(userId: string): Promise<void> {
     Category.deleteMany(mine),
     FixedMeta.deleteMany(mine),
     Import.deleteMany(mine),
+    // MACROFASE 04: inteligencia (ajustes, plan, conversaciones, avisos, uso y contadores propios).
+    AiSettings.deleteMany(mine),
+    AiEntitlement.deleteMany(mine),
+    AiConversation.deleteMany(mine),
+    SmartEvent.deleteMany(mine),
+    AiUsage.deleteMany(mine),
+    AiReservation.deleteMany({ userId: String(userId) }),
+    AiBudgetCounter.deleteMany({ key: { $regex: `^u:${String(userId).replace(/[^a-f0-9]/gi, '')}:` } }),
   ]);
   await User.deleteOne({ _id: userId });
 }

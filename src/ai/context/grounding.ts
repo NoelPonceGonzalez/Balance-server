@@ -81,8 +81,13 @@ function matches(candidate: number, known: number[]): boolean {
  * redacción (0–12: «3 meses», «2 objetivos», ordinales) y los años.
  */
 export function ungroundedNumbers(answer: string, results: ToolResult[], question = ''): string[] {
+  return ungroundedAgainst(answer, results, question);
+}
+
+/** Igual, contra cualquier dato (p. ej. las cifras de un aviso inteligente). */
+export function ungroundedAgainst(answer: string, data: unknown, question = ''): string[] {
   const known: number[] = [];
-  collect(results, known);
+  collect(data, known);
   collect(question, known);
   const out: string[] = [];
   for (const item of numbersIn(answer)) {

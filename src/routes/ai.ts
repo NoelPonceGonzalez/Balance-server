@@ -12,6 +12,8 @@
  *   GET    /api/ai/conversations/:id           una conversación
  *   DELETE /api/ai/conversations[/:id]         borrar una o todas
  *   POST   /api/ai/ask                         pregunta al asistente; respuesta en streaming (text/event-stream)
+ *   GET    /api/ai/smart                       avisos inteligentes recientes (y por qué)
+ *   GET    /api/ai/smart/preview               qué saldría ahora con tus ajustes (sin enviar nada)
  */
 import { Router, type Response } from 'express';
 import mongoose from 'mongoose';
@@ -28,6 +30,9 @@ import { guard } from '../ai/assistant/policy.js';
 import { runTool, SnapshotCache } from '../ai/context/tools.js';
 import { serverFinanceSource } from '../ai/context/source.js';
 import { AiConversation, CONVERSATION_MAX_MESSAGES } from '../models/AiConversation.js';
+import { SmartEvent } from '../models/SmartEvent.js';
+import { previewSmart } from '../ai/smart/engine.js';
+import { mongoSmartStore } from '../ai/smart/runtime.js';
 import { aiConfig, aiGateway, CONSENT_VERSION } from '../ai/runtime.js';
 import { MICRO } from '../ai/cost.js';
 
@@ -277,6 +282,16 @@ router.post('/ask', rateLimit(20, 60_000, perUser), asyncRoute(async (req, res) 
   } finally {
     if (!res.writableEnded) res.end();
   }
+}));
+
+router.get('/smart', asyncRoute(async (req, res) => {
+  const userId = new mongoose.Types.ObjectId(owner(req as AuthRequest));
+  const rows = await SmartEvent.find({ userId, status: 'sent' }).sort({ at: -1 }).limit(30).select('category title body enriched at').lean();
+  res.json({ events: rows.map((row) => ({ category: row.category, title: row.title, body: row.body, enriched: row.enriched, at: row.at })) });
+}));
+
+router.get('/smart/preview', rateLimit(20, 60_000, perUser), asyncRoute(async (req, res) => {
+  res.json(await previewSmart(owner(req as AuthRequest), { store: mongoSmartStore, source: serverFinanceSource }));
 }));
 
 export default router;

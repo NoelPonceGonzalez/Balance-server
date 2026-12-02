@@ -18,6 +18,11 @@ const { runTool, SnapshotCache } = await import('./context/tools.js');
 const { serverFinanceSource } = await import('./context/source.js');
 const { financialContext } = await import('../services/financial-context.js');
 const { todayKey } = await import('../domain/finance.js');
+const { Notification } = await import('../models/Notification.js');
+const { SmartEvent } = await import('../models/SmartEvent.js');
+const { AiSettings } = await import('../models/AiAccess.js');
+const { mongoSmartStore, smartSweep } = await import('./smart/runtime.js');
+const { deleteUserData } = await import('../services/delete-user.js');
 
 describe('MACROFASE 04: inteligencia con base de datos', () => {
   before(async () => { await clearTestDatabase(); });
@@ -73,5 +78,27 @@ describe('MACROFASE 04: inteligencia con base de datos', () => {
     assert.ok(indexes.some((index) => index.key.expiresAt === 1 && index.expireAfterSeconds === 0));
     await AiConversation.deleteMany({ userId: me._id });
     assert.equal(await AiConversation.countDocuments({ userId: me._id }), 0);
+  });
+
+  it('avisos inteligentes: registro único con carreras, aviso neutro y solo para quien los activa', async () => {
+    const me = await User.create({ email: 'ai5@balance.test', passwordHash: 'x', name: 'Yo' });
+    const userId = String(me._id);
+    const candidate = { category: 'budgets' as const, dedupeKey: 'budget-over:b1:2026-12', priority: 1 as const, title: 'Presupuesto superado: Ocio', body: 'Llevas 300 € de 250 €.', facts: {}, url: '/' };
+    const inserted = await Promise.all(Array.from({ length: 6 }, () => mongoSmartStore.record(userId, { candidate, status: 'sent', body: candidate.body, enriched: false })));
+    assert.equal(inserted.filter(Boolean).length, 1);
+    await mongoSmartStore.notify(userId, { key: `smart:${candidate.dedupeKey}`, title: candidate.title, body: candidate.body, url: '/' });
+    const notice = await Notification.findOne({ userId, quoteKey: 'smart:budget-over:b1:2026-12' }).lean();
+    assert.equal(notice?.direction, 'due');
+    // Sin activar: la pasada no lo recorre.
+    const before = await smartSweep();
+    assert.equal(before.users, 0);
+    await AiSettings.create({ userId: me._id, smart: { enabled: true } });
+    const after = await smartSweep();
+    assert.equal(after.users, 1);
+    assert.equal(after.errors, 0);
+    // Borrar la cuenta borra también lo de inteligencia.
+    await deleteUserData(userId);
+    assert.equal(await SmartEvent.countDocuments({ userId: me._id }), 0);
+    assert.equal(await AiSettings.countDocuments({ userId: me._id }), 0);
   });
 });
