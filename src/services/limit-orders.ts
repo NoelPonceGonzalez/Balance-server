@@ -16,6 +16,7 @@ import { requireIndexes } from './required-indexes.js';
 import type mongoose from 'mongoose';
 import { syncInvestPlans } from './invest-watch.js';
 import { sendToUser } from './push.js';
+import { eurosText } from '../domain/notice-text.js';
 
 const NAMES: Record<LimitAsset, string> = { bitcoin: 'Bitcoin', ethereum: 'Ethereum' };
 const FRESH_MS = 20 * 60 * 1000;
@@ -239,7 +240,7 @@ export async function executeLimitOrder(orderId: string, priceEur: number, quant
   try {
     await recordSnapshot(userId);
     await syncInvestPlans(userId);
-    const body = `Han entrado ${filled.spendEur.toLocaleString('es-ES')} € en ${NAMES[filled.asset]}. Ya está en el saldo.`;
+    const body = `Han entrado ${eurosText(filled.spendEur)} en ${NAMES[filled.asset]}. Ya está en el saldo.`;
     await Notification.create({ userId, title: 'Orden límite ejecutada', body, direction: 'down', priceEur });
     try {
       await sendToUser(userId, { title: 'Orden límite ejecutada', body, tag: `limit-${orderId}` });
