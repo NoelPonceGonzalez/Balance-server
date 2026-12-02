@@ -193,26 +193,37 @@ describe('seguimiento y avisos (contrato protegido)', () => {
 
 describe('coste del cálculo', () => {
   it('10 000 usuarios × 20 posiciones + estrellas en menos de 250 ms', () => {
-    const positions: PositionRow[] = [];
-    const follows: FollowRow[] = [];
-    for (let u = 0; u < 10_000; u += 1) {
-      for (let h = 0; h < 20; h += 1) positions.push(pos(`u${u}`, `yahoo:T${(u * 7 + h) % 500}`, 1, { accountId: `acc${u % 3}` }));
-      follows.push({ userId: `u${u}`, quoteKey: SAP });
-    }
-    // B022 (3.J): el mismo límite de 250 ms, medido como el mejor de 5 pasadas. Una sola pasada mezclaba el coste
-    // del cálculo con ruido de la máquina (GC, otros procesos, JIT frío) y falló una vez con 304 ms. El mínimo mide el
-    // coste del algoritmo: si el cálculo se volviera más lento de verdad, todas las pasadas superarían el límite.
-    const runs: number[] = [];
-    for (let attempt = 0; attempt < 5; attempt += 1) {
-      const t0 = performance.now();
-      const book = followBook(positions, new Set(['acc2']), follows);
-      let allowed = 0;
-      for (let u = 0; u < 10_000; u += 1) if (mayTellMove(book, `u${u}`, SAP)) allowed += 1;
-      runs.push(performance.now() - t0);
-      assert.equal(allowed, 10_000);
-    }
-    const ms = Math.min(...runs);
-    console.log(`followBook 200 000 posiciones + 10 000 estrellas: mejor ${ms.toFixed(1)} ms (pasadas: ${runs.map((r) => r.toFixed(0)).join(', ')})`);
-    assert.ok(ms < 250, `${ms} ms`);
+    const build = (users: number) => {
+      const positions: PositionRow[] = [];
+      const follows: FollowRow[] = [];
+      for (let u = 0; u < users; u += 1) {
+        for (let h = 0; h < 20; h += 1) positions.push(pos(`u${u}`, `yahoo:T${(u * 7 + h) % 500}`, 1, { accountId: `acc${u % 3}` }));
+        follows.push({ userId: `u${u}`, quoteKey: SAP });
+      }
+      return { positions, follows };
+    };
+    const measure = (users: number) => {
+      const { positions, follows } = build(users);
+      const runs: number[] = [];
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const t0 = performance.now();
+        const book = followBook(positions, new Set(['acc2']), follows);
+        let allowed = 0;
+        for (let u = 0; u < users; u += 1) if (mayTellMove(book, `u${u}`, SAP)) allowed += 1;
+        runs.push(performance.now() - t0);
+        assert.equal(allowed, users);
+      }
+      const sorted = [...runs].sort((a, b) => a - b);
+      return { best: sorted[0], median: sorted[2], runs };
+    };
+    // B022 (3.J) y revisión de cierre: el mejor de 5 pasadas mide el coste del cálculo sin el ruido de la máquina; para
+    // que no esconda una regresión se exige además (1) la mediana dentro de 2× el límite y (2) crecimiento lineal: con
+    // 4 veces más usuarios no puede tardar más de 8 veces (cuadrático tardaría ~16).
+    const quarter = measure(2_500);
+    const full = measure(10_000);
+    console.log(`followBook 200 000 posiciones + 10 000 estrellas: mejor ${full.best.toFixed(1)} ms, mediana ${full.median.toFixed(1)} ms (pasadas: ${full.runs.map((r) => r.toFixed(0)).join(', ')}); con 2 500 usuarios: ${quarter.best.toFixed(1)} ms`);
+    assert.ok(full.best < 250, `mejor ${full.best} ms`);
+    assert.ok(full.median < 500, `mediana ${full.median} ms`);
+    assert.ok(full.best / Math.max(quarter.best, 1) < 8, `crece más que lineal: ${quarter.best} → ${full.best} ms`);
   });
 });
