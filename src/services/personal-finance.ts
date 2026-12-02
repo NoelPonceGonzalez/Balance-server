@@ -30,18 +30,19 @@ import {
 } from '../domain/personal-finance.js';
 import { isInvestmentAccount } from './investments.js';
 import { userToday } from './wealth.js';
+import { savingsDates } from '../domain/planning.js';
 import { idempotentTransaction, type IdempotencyRequest, type Outcome } from './idempotency.js';
 import { requireIndexes } from './required-indexes.js';
 
 /** Categorías de serie: las de siempre de la app más las de Personal Finance. Se pueden archivar o anidar. */
 export const DEFAULT_CATEGORIES: CategoryNode[] = [
   { name: 'Alimentación', parent: null, kind: 'expense', archived: false },
-  { name: 'Supermercado', parent: 'Alimentación', kind: 'expense', archived: false },
+  { name: 'Supermercado', parent: 'Alimentación', kind: 'expense', archived: false, essential: true },
   { name: 'Restaurantes', parent: 'Alimentación', kind: 'expense', archived: false },
-  { name: 'Vivienda', parent: null, kind: 'expense', archived: false },
-  { name: 'Transporte', parent: null, kind: 'expense', archived: false },
+  { name: 'Vivienda', parent: null, kind: 'expense', archived: false, essential: true },
+  { name: 'Transporte', parent: null, kind: 'expense', archived: false, essential: true },
   { name: 'Vehículo', parent: 'Transporte', kind: 'expense', archived: false },
-  { name: 'Salud', parent: null, kind: 'expense', archived: false },
+  { name: 'Salud', parent: null, kind: 'expense', archived: false, essential: true },
   { name: 'Ocio', parent: null, kind: 'expense', archived: false },
   { name: 'Viajes', parent: null, kind: 'expense', archived: false },
   { name: 'Suscripciones', parent: null, kind: 'expense', archived: false },
@@ -63,7 +64,7 @@ export async function categoriesOf(userId: string): Promise<(CategoryNode & { cu
   for (const item of DEFAULT_CATEGORIES) byKey.set(categoryKey(item.name), { ...item, custom: false });
   for (const doc of stored) {
     const base = byKey.get(doc.key);
-    byKey.set(doc.key, { name: base?.name || doc.name, parent: doc.parent || null, kind: doc.kind as CategoryNode['kind'], archived: doc.archived === true, custom: !base });
+    byKey.set(doc.key, { name: base?.name || doc.name, parent: doc.parent || null, kind: doc.kind as CategoryNode['kind'], archived: doc.archived === true, essential: doc.essential ?? base?.essential ?? false, custom: !base });
   }
   return [...byKey.values()];
 }
@@ -163,7 +164,7 @@ export async function budgetsFor(userId: string, month: string | null) {
 
 /* ───────────── Escrituras de planificación ───────────── */
 
-export async function saveCategoryOnce(userId: string, input: { name: string; parent?: string | null; kind?: CategoryNode['kind']; archived?: boolean }, idem: IdempotencyRequest | null): Promise<Outcome<{ key: string }>> {
+export async function saveCategoryOnce(userId: string, input: { name: string; parent?: string | null; kind?: CategoryNode['kind']; archived?: boolean; essential?: boolean }, idem: IdempotencyRequest | null): Promise<Outcome<{ key: string }>> {
   // Sin el índice único no se escribe: dos altas a la vez podrían duplicar la categoría.
   await requireIndexes(Category, ['userId_1_key_1']);
   return idempotentTransaction(userId, idem, 200, async (session) => {
@@ -187,6 +188,7 @@ export async function saveCategoryOnce(userId: string, input: { name: string; pa
           parent: input.parent === undefined ? existing?.parent || '' : parent,
           kind: input.kind || existing?.kind || 'expense',
           archived: input.archived === undefined ? existing?.archived === true : input.archived,
+          essential: input.essential === undefined ? existing?.essential === true : input.essential,
         },
       },
       { upsert: true, session },
@@ -252,7 +254,7 @@ type PlanDoc = {
 
 async function fixedSource(userId: string) {
   const [plans, accounts] = await Promise.all([
-    Plan.find({ userId, kind: { $ne: 'gastos' } }).select('name kind startDate linkedAccountIds settled recurring intervals plannedExpenses incomes fixedState monthlySavings savingsDay savingsPaid savingsSkipped targetAmount targetDate goalType status').lean(),
+    Plan.find({ userId, kind: { $ne: 'gastos' } }).select('name kind startDate linkedAccountIds settled recurring intervals plannedExpenses incomes fixedState monthlySavings savingsDay savingsPaid savingsSkipped targetAmount targetDate goalType goalStatus').lean(),
     Account.find({ userId }).select('name').lean(),
   ]);
   // MACROFASE 03 (2.2): el estado efectivo de cada fijo vive en el propio plan (`fixedState`), el mismo que leen la
@@ -352,7 +354,7 @@ export interface CalendarEvent {
   amount: number;
   direction: 'in' | 'out';
   status: OccurrenceStatus;
-  source: 'fixed' | 'planned' | 'income';
+  source: 'fixed' | 'planned' | 'income' | 'goal' | 'goal-target';
   planId: string;
   planName: string;
   itemId: string;
@@ -384,8 +386,24 @@ export async function calendar(userId: string, from: string, to: string) {
       events.push({ date, name: row.name, amount: row.amount, direction: 'in', status: done ? 'confirmed' : date <= today ? 'pending' : 'expected', source: 'income', planId: String(plan._id), planName: plan.name, itemId: String(row._id) });
     }
   }
+  // 5.D (A.7): aportaciones de los objetivos y sus fechas objetivo, en el mismo calendario (no hay otro).
+  for (const raw of plans) {
+    const plan = raw as PlanDoc & { monthlySavings?: number; savingsDay?: number | null; savingsPaid?: string[]; savingsSkipped?: string[]; targetAmount?: number; targetDate?: string; goalStatus?: string };
+    if (plan.kind !== 'patrimonio' || plan.goalStatus === 'archived' || plan.goalStatus === 'paused') continue;
+    if ((plan.monthlySavings || 0) > 0) {
+      for (const date of savingsDates({ startDate: plan.startDate, savingsDay: plan.savingsDay ?? null }, from, to)) {
+        const done = (plan.savingsPaid || []).includes(date) || (plan.settled || []).some((entry) => entry.done && entry.key === `savings:${date}`);
+        const status: OccurrenceStatus = (plan.savingsSkipped || []).includes(date) ? 'skipped' : done ? 'confirmed' : date <= today ? 'pending' : 'expected';
+        events.push({ date, name: `Aportación · ${plan.name}`, amount: plan.monthlySavings as number, direction: 'out', status, source: 'goal', planId: String(plan._id), planName: plan.name, itemId: `savings:${date}` });
+      }
+    }
+    if (plan.targetDate && plan.targetDate >= from && plan.targetDate <= to) {
+      events.push({ date: plan.targetDate, name: `Fecha objetivo · ${plan.name}`, amount: plan.targetAmount || 0, direction: 'in', status: 'expected', source: 'goal-target', planId: String(plan._id), planName: plan.name, itemId: 'target' });
+    }
+  }
   events.sort((a, b) => (a.date === b.date ? a.name.localeCompare(b.name) : a.date < b.date ? -1 : 1));
-  const expected = events.filter((row) => row.status === 'expected' || row.status === 'pending');
+  // Las fechas objetivo son hitos, no dinero que entre: fuera de los totales previstos.
+  const expected = events.filter((row) => (row.status === 'expected' || row.status === 'pending') && row.source !== 'goal-target');
   return {
     meta: { scope: 'finance.calendar', asOf: today, currency: 'EUR' } as ContractMeta,
     from,

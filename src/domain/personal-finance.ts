@@ -34,6 +34,8 @@ export interface CategoryNode {
   parent: string | null;
   kind: 'expense' | 'income' | 'both';
   archived: boolean;
+  /** 5.D: gasto esencial (lo marca el usuario; algunas de serie vienen marcadas). */
+  essential?: boolean;
 }
 
 /** Clave de comparación: sin mayúsculas, acentos ni espacios de más. «Alimentación » = «alimentacion». */

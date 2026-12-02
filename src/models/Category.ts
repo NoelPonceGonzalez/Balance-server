@@ -13,6 +13,8 @@ const CategorySchema = new mongoose.Schema(
     parent: { type: String, default: '' },
     kind: { type: String, enum: ['expense', 'income', 'both'], default: 'expense' },
     archived: { type: Boolean, default: false },
+    /** 5.D: gasto esencial (vivienda, comida, salud…). Lo usa el fondo de emergencia; lo decide el usuario. */
+    essential: { type: Boolean, required: false },
   },
   { timestamps: true },
 );

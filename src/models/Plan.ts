@@ -147,6 +147,12 @@ const PlanSchema = new mongoose.Schema(
       default: [],
     },
     linkedAccountIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'PatAccount' }],
+    // 5.D (MACROFASE 03): datos de objetivo, aditivos. Sin ellos, un plan de ahorro sigue siendo «Ahorro» activo.
+    goalType: { type: String, enum: ['emergency', 'home', 'vehicle', 'travel', 'purchase', 'savings', 'custom'], required: false },
+    goalStatus: { type: String, enum: ['active', 'paused', 'achieved', 'archived'], required: false },
+    goalPriority: { type: Number, required: false, min: 1, max: 5 },
+    /** Fondo de emergencia: meses de gasto esencial que quiere cubrir (si no hay importe objetivo escrito). */
+    emergencyMonths: { type: Number, required: false, min: 1, max: 24 },
     // MACROFASE 03 (2.2): estado efectivo de cada fijo, en el propio plan para que todos lo lean igual (previsión,
     // recordatorios, calendario, Finanzas). Va fuera de `recurring`/`intervals`: editar el plan no lo borra.
     fixedState: {

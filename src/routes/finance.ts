@@ -48,6 +48,7 @@ router.post('/categories', asyncRoute(async (req, res) => {
     ...(body.parent !== undefined ? { parent: asText(body.parent, 'La categoría principal', 80, false) || null } : {}),
     ...(body.kind !== undefined ? { kind: (body.kind === 'income' || body.kind === 'both' ? body.kind : 'expense') as 'expense' | 'income' | 'both' } : {}),
     ...(body.archived !== undefined ? { archived: body.archived === true } : {}),
+    ...(body.essential !== undefined ? { essential: body.essential === true } : {}),
   };
   sendOutcome(res, await saveCategoryOnce(owner(req as AuthRequest), input, idempotencyOf(req, 'POST /api/finance/categories', input)));
 }));

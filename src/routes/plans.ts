@@ -148,6 +148,32 @@ function readEvents(value: unknown, withStatus: boolean) {
   });
 }
 
+const GOAL_TYPES = ['emergency', 'home', 'vehicle', 'travel', 'purchase', 'savings', 'custom'];
+const GOAL_STATUSES = ['active', 'paused', 'achieved', 'archived'];
+
+export function readGoal(body: Record<string, unknown>) {
+  const out: Record<string, unknown> = {};
+  if (body.goalType !== undefined) {
+    if (body.goalType !== null && !GOAL_TYPES.includes(String(body.goalType))) throw new HttpError(400, 'El tipo de objetivo no es válido.');
+    out.goalType = body.goalType || undefined;
+  }
+  if (body.goalStatus !== undefined) {
+    if (body.goalStatus !== null && !GOAL_STATUSES.includes(String(body.goalStatus))) throw new HttpError(400, 'El estado del objetivo no es válido.');
+    out.goalStatus = body.goalStatus || undefined;
+  }
+  if (body.goalPriority !== undefined) {
+    const value = body.goalPriority == null || body.goalPriority === '' ? undefined : Math.round(Number(body.goalPriority));
+    if (value != null && !(value >= 1 && value <= 5)) throw new HttpError(400, 'La prioridad va de 1 a 5.');
+    out.goalPriority = value;
+  }
+  if (body.emergencyMonths !== undefined) {
+    const value = body.emergencyMonths == null || body.emergencyMonths === '' ? undefined : Math.round(Number(body.emergencyMonths));
+    if (value != null && !(value >= 1 && value <= 24)) throw new HttpError(400, 'Los meses del fondo van de 1 a 24.');
+    out.emergencyMonths = value;
+  }
+  return out;
+}
+
 function readPlan(body: Record<string, unknown>) {
   const recurring = Array.isArray(body.recurring) ? body.recurring : [];
   const intervals = Array.isArray(body.intervals) ? body.intervals : [];
@@ -163,6 +189,8 @@ function readPlan(body: Record<string, unknown>) {
     startDate: asDay(body.startDate, 'La fecha de inicio'),
     targetAmount: asMoney(body.targetAmount ?? 0, 'El objetivo', body.kind === 'inversion' && Array.isArray(body.buys)),
     targetDate: asDay(body.targetDate, 'La fecha objetivo'),
+    // 5.D: datos de objetivo solo si vienen (editar un plan sin ellos no los borra).
+    ...readGoal(body),
     monthlySavings: asMoney(body.monthlySavings ?? 0, 'El ahorro mensual', true),
     linkedAccountIds: Array.isArray(body.linkedAccountIds) ? body.linkedAccountIds.map((id) => asId(id, 'La cuenta')) : [],
     manualRealBalance: asOptionalMoney(body.manualRealBalance, 'El saldo real'),

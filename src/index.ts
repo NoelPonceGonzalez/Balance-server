@@ -20,6 +20,7 @@ import reconciliationRoutes from './routes/reconciliation.js';
 import wealthRoutes from './routes/wealth.js';
 import investmentRoutes from './routes/investments.js';
 import financeRoutes from './routes/finance.js';
+import planningRoutes from './routes/planning.js';
 import { startMarketLoop } from './services/market.js';
 import { startReminderLoop } from './services/plan-reminders.js';
 import { startSkinportFeed } from './services/skinport-feed.js';
@@ -71,6 +72,7 @@ app.use('/api/reconciliation', reconciliationRoutes);
 app.use('/api/wealth', wealthRoutes);
 app.use('/api/investments', investmentRoutes);
 app.use('/api/finance', financeRoutes);
+app.use('/api/planning', planningRoutes);
 
 const clientDist = process.env.CLIENT_DIST?.trim();
 if (clientDist && fs.existsSync(clientDist)) {
