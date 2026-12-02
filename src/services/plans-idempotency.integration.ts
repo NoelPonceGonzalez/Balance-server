@@ -9,6 +9,7 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { NextFunction, Request, Response } from 'express';
 import { clearTestDatabase, startTestDatabase, stopTestDatabase } from '../test/mongo-memory.ts';
+import { testKey } from '../test/keys.ts';
 
 await startTestDatabase();
 const express = (await import('express')).default;
@@ -28,7 +29,7 @@ let seq = 0;
 async function send(token: string, method: string, path: string, body?: unknown, key?: string) {
   const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (key) headers['Idempotency-Key'] = key;
+  if (key) headers['Idempotency-Key'] = testKey(key);
   const res = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, replayed: res.headers.get('Idempotent-Replayed') === 'true', body: (await res.json()) as Record<string, unknown> };
 }

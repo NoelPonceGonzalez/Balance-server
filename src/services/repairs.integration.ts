@@ -47,7 +47,7 @@ describe('B028: diagnóstico y reparación con ensayo', () => {
     ids.orphanOrderMove = String((await Movement.collection.insertOne({ ...base, type: 'buy', amount: 30, holdingId: btc._id, quantity: 0.0006, limitOrderId: oid() })).insertedId);
     ids.orphanReceiptMove = String((await Movement.collection.insertOne({ ...base, type: 'expense', amount: 12, receiptId: oid() })).insertedId);
     ids.receipt = String((await Receipt.collection.insertOne({ userId: uid, accountId: account._id, image: 'data:image/jpeg;base64,AA==', imageHash: 'h', date: '2026-11-20', lines: [{ name: 'Pan', amount: 2, movementId: oid() }, { name: 'Leche', amount: 1, movementId: new mongoose.Types.ObjectId(ids.orphanReceiptMove) }] })).insertedId);
-    const trip = await Plan.create({ userId, name: 'Viaje', kind: 'gastos', joinCode: 'codigorepara1', startDate: '2026-11-01', targetDate: '2026-11-01', targetAmount: 0, monthlySavings: 0, openingBalance: 0, members: [{ userId, name: 'Repara', color: '#111111' }], tripExpenses: [{ name: 'Cena', amount: 40, paidBy: uid, charge: 'done', chargeAccountId: account._id, chargeMovementId: String(oid()) }] });
+    const trip = await Plan.create({ userId, name: 'Viaje', kind: 'gastos', joinCode: 'codigorepara1', startDate: '2026-11-01', targetDate: '2026-11-01', targetAmount: 0, monthlySavings: 0, openingBalance: 0, members: [{ userId, name: 'Repara', color: '#111111' }], tripExpenses: [{ name: 'Cena', amount: 40, date: '2026-11-20', paidBy: uid, charge: 'done', chargeAccountId: account._id, chargeMovementId: String(oid()) }] });
     ids.trip = String(trip._id);
   });
   after(async () => stopTestDatabase());

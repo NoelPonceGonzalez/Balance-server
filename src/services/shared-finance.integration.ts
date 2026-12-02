@@ -4,10 +4,12 @@
  */
 import { after, before, beforeEach, describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { NextFunction, Request, Response } from 'express';
 import { clearTestDatabase, startTestDatabase, stopTestDatabase } from '../test/mongo-memory.ts';
+import { testKey } from '../test/keys.ts';
 
 await startTestDatabase();
 const express = (await import('express')).default;
@@ -29,7 +31,7 @@ const photo = (seed: string) => `data:image/jpeg;base64,${Buffer.from(`tique-${s
 async function send(token: string, method: string, path: string, body?: unknown, key?: string) {
   const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (key) headers['Idempotency-Key'] = key;
+  if (key) headers['Idempotency-Key'] = testKey(key);
   const res = await fetch(`${base}${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: res.status, replayed: res.headers.get('Idempotent-Replayed') === 'true', body: (await res.json()) as Record<string, unknown> };
 }
@@ -41,11 +43,22 @@ async function person(name: string, cash = 100, currency = 'EUR') {
   return { userId, bank, name, token: signToken(userId, user.email) };
 }
 async function trip(owner: { userId: string; name: string }, ...others: { userId: string; name: string }[]) {
+  // Como lo crea la app (POST /api/plans con kind 'gastos'): un reparto también es un plan, con los campos
+  // obligatorios de cualquier plan a cero y su código de invitación.
+  const day = new Date().toISOString().slice(0, 10);
   const plan = await Plan.create({
     userId: owner.userId,
     name: 'Viaje',
     kind: 'gastos',
+    joinCode: randomBytes(9).toString('base64url'),
     members: [owner, ...others].map((m, i) => ({ userId: m.userId, name: m.name, color: ['#111111', '#222222', '#333333'][i] })),
+    tripExpenses: [],
+    openingBalance: 0,
+    startDate: day,
+    targetAmount: 0,
+    targetDate: day,
+    monthlySavings: 0,
+    linkedAccountIds: [],
   });
   return String(plan._id);
 }
