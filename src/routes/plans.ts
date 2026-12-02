@@ -14,7 +14,7 @@ import { Movement } from '../models/Movement.js';
 import { idempotentTransaction } from '../services/idempotency.js';
 import type mongoose from 'mongoose';
 import { listDueFixed, remindDuePayments } from '../services/plan-reminders.js';
-import { breakEvenTarget, editBuy, fillRefs, investView, readBuys, readWatch, settleBuy, syncInvestPlan } from '../services/invest-watch.js';
+import { afterBuyChange, breakEvenTarget, changeBuyInSession, editBuy, fillRefs, investView, livePriceForBuy, markBuyInSession, readBuys, readWatch, syncInvestPlan } from '../services/invest-watch.js';
 import { readOwnReceipt, readReceipt, saveReceiptOnce } from '../services/receipts.js';
 import { idempotencyOf, sendOutcome } from '../services/idempotency.js';
 
@@ -220,10 +220,21 @@ router.post(
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
     const body = (req.body || {}) as Record<string, unknown>;
-    const price = body.priceEur == null || body.priceEur === '' ? null : asMoney(body.priceEur, 'El precio de la compra');
-    const plan = await settleBuy(userId, asId(req.params.id, 'El plan') as string, asText(body.buyId, 'La compra', 40), body.done === true, price);
-    const forecast = await forecastForPlan(plan, userId);
-    res.json({ plan, forecast });
+    const planId = asId(req.params.id, 'El plan') as string;
+    const buyId = asText(body.buyId, 'La compra', 40);
+    const done = body.done === true;
+    const given = body.priceEur == null || body.priceEur === '' ? null : asMoney(body.priceEur, 'El precio de la compra');
+    // B027: con clave. Sin precio se toma el de ahora, y un reintento con otra hora pisaría ese precio: el reintento
+    // devuelve lo guardado. El precio se busca antes de la transacción (llamada externa).
+    const price = done && given == null ? await livePriceForBuy(userId, planId, buyId) : given;
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${planId}/compra`, body), 200, async (session) => {
+      await markBuyInSession(session, userId, planId, buyId, done, price);
+      return { planId };
+    });
+    const plan = await Plan.findOne({ _id: planId, userId });
+    if (!plan) throw new HttpError(404, 'Ese plan no existe.');
+    if (!outcome.replayed) await syncInvestPlan(plan, true);
+    sendOutcome(res, { ...outcome, body: { plan, forecast: await forecastForPlan(plan, userId) } });
   }),
 );
 
@@ -243,9 +254,17 @@ router.delete(
   '/:id/tanda/:buyId',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const plan = await editBuy(userId, asId(req.params.id, 'El plan') as string, asText(req.params.buyId, 'La tanda', 40), null);
-    const forecast = await forecastForPlan(plan, userId);
-    res.json({ plan, forecast });
+    const planId = asId(req.params.id, 'El plan') as string;
+    const buyId = asText(req.params.buyId, 'La tanda', 40);
+    // B027: con clave, repetir tras perder la respuesta devuelve lo mismo en vez de «esa tanda no está».
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `DELETE /api/plans/${planId}/tanda/${buyId}`, {}), 200, async (session) => {
+      await changeBuyInSession(session, userId, planId, buyId, null);
+      return { planId };
+    });
+    const plan = await Plan.findOne({ _id: planId, userId });
+    if (!plan) throw new HttpError(404, 'Ese plan no existe.');
+    if (!outcome.replayed) await afterBuyChange(userId, plan, buyId);
+    sendOutcome(res, { ...outcome, body: { plan, forecast: await forecastForPlan(plan, userId) } });
   }),
 );
 
@@ -318,47 +337,52 @@ router.post(
     const body = (req.body || {}) as Record<string, unknown>;
     const key = asText(body.key, 'El fijo', 120);
     const done = body.done === true;
-    const plan = await Plan.findOne({ _id: asId(req.params.id, 'El plan'), userId });
-    if (!plan) throw new HttpError(404, 'Ese plan no existe.');
-    if (!plan.settled) plan.set('settled', []);
-    if (plan.settled.some((item) => item.key === key)) throw new HttpError(400, 'Eso ya está confirmado.');
-    const [kind, id, occurrence] = key.split(':');
-    if (kind === 'expense') {
-      const item = plan.plannedExpenses.find((row) => String(row._id) === id);
-      if (!item) throw new HttpError(404, 'Ese fijo no está en el plan.');
-      const amount = done ? asMoney(body.amount, 'El importe') : item.amount;
-      if (done) item.amount = amount;
-      item.paid = done;
-      plan.settled.push({ key, done, amount: done ? amount : 0 });
-    } else if (kind === 'savings') {
-      const day = asDay(id, 'La fecha');
-      const amount = done ? asMoney(body.amount, 'El importe') : 0;
-      if (done) {
-        const kept = plan.savingsAdjustments.filter((item) => item.date !== day);
-        plan.savingsAdjustments.splice(0, plan.savingsAdjustments.length);
-        for (const row of kept) plan.savingsAdjustments.push({ date: row.date, amount: row.amount, name: row.name || '' });
-        plan.savingsAdjustments.push({ date: day, amount, name: '' });
-        if (!(plan.savingsPaid || []).includes(day)) plan.savingsPaid.push(day);
-        plan.savingsSkipped = (plan.savingsSkipped || []).filter((item) => item !== day);
-      } else if (!(plan.savingsSkipped || []).includes(day)) {
-        plan.savingsSkipped.push(day);
-        plan.savingsPaid = (plan.savingsPaid || []).filter((item) => item !== day);
+    // B027 (cierre de la etapa 03): con clave y transacción; repetir tras perder la respuesta no lo apunta otra vez.
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${String(req.params.id)}/settle`, req.body || {}), 200, async (session) => {
+      const plan = await Plan.findOne({ _id: asId(req.params.id, 'El plan'), userId }).session(session);
+      if (!plan) throw new HttpError(404, 'Ese plan no existe.');
+      if (!plan.settled) plan.set('settled', []);
+      if (plan.settled.some((item) => item.key === key)) throw new HttpError(400, 'Eso ya está confirmado.');
+      const [kind, id, occurrence] = key.split(':');
+      if (kind === 'expense') {
+        const item = plan.plannedExpenses.find((row) => String(row._id) === id);
+        if (!item) throw new HttpError(404, 'Ese fijo no está en el plan.');
+        const amount = done ? asMoney(body.amount, 'El importe') : item.amount;
+        if (done) item.amount = amount;
+        item.paid = done;
+        plan.settled.push({ key, done, amount: done ? amount : 0 });
+      } else if (kind === 'savings') {
+        const day = asDay(id, 'La fecha');
+        const amount = done ? asMoney(body.amount, 'El importe') : 0;
+        if (done) {
+          const kept = plan.savingsAdjustments.filter((item) => item.date !== day);
+          plan.savingsAdjustments.splice(0, plan.savingsAdjustments.length);
+          for (const row of kept) plan.savingsAdjustments.push({ date: row.date, amount: row.amount, name: row.name || '' });
+          plan.savingsAdjustments.push({ date: day, amount, name: '' });
+          if (!(plan.savingsPaid || []).includes(day)) plan.savingsPaid.push(day);
+          plan.savingsSkipped = (plan.savingsSkipped || []).filter((item) => item !== day);
+        } else if (!(plan.savingsSkipped || []).includes(day)) {
+          plan.savingsSkipped.push(day);
+          plan.savingsPaid = (plan.savingsPaid || []).filter((item) => item !== day);
+        }
+        plan.settled.push({ key, done, amount });
+      } else if (kind === 'recurring' || kind === 'interval') {
+        const list = kind === 'recurring' ? plan.recurring : plan.intervals;
+        const item = list.find((row) => String(row._id) === id);
+        if (!item) throw new HttpError(404, 'Ese fijo no está en el plan.');
+        asDay(occurrence, 'La fecha');
+        const amount = done ? asMoney(body.amount, 'El importe') : 0;
+        plan.settled.push({ key, done, amount });
+      } else {
+        throw new HttpError(400, 'No se reconoce ese fijo.');
       }
-      plan.settled.push({ key, done, amount });
-    } else if (kind === 'recurring' || kind === 'interval') {
-      const list = kind === 'recurring' ? plan.recurring : plan.intervals;
-      const item = list.find((row) => String(row._id) === id);
-      if (!item) throw new HttpError(404, 'Ese fijo no está en el plan.');
-      asDay(occurrence, 'La fecha');
-      const amount = done ? asMoney(body.amount, 'El importe') : 0;
-      plan.settled.push({ key, done, amount });
-    } else {
-      throw new HttpError(400, 'No se reconoce ese fijo.');
-    }
-    await plan.save();
-    await Notification.deleteMany({ userId, quoteKey: `plan-due:${plan._id}:${key}` });
-    const forecast = await forecastForPlan(plan, userId);
-    res.json({ plan, forecast });
+      await plan.save({ session });
+      return { planId: String(plan._id) };
+    });
+    const plan = await Plan.findById(outcome.body.planId);
+    if (!plan) throw new HttpError(404, 'Ese plan no existe.');
+    if (!outcome.replayed) await Notification.deleteMany({ userId, quoteKey: `plan-due:${plan._id}:${key}` });
+    sendOutcome(res, { ...outcome, body: { plan, forecast: await forecastForPlan(plan, userId) } });
   }),
 );
 
@@ -370,7 +394,9 @@ router.post(
     if (body.kind === 'gastos') {
       const user = await User.findById(userId).select('name timezone');
       const day = todayKey(user?.timezone || 'Europe/Madrid');
-      const plan = await Plan.create({
+      // B027: crear un plan con clave; un reintento o un doble toque no crea dos.
+      const created = await idempotentTransaction(userId, idempotencyOf(req, 'POST /api/plans', body), 201, async (session) => {
+      const [fresh] = await Plan.create([{
         userId,
         name: asText(body.name, 'El nombre', 80),
         kind: 'gastos',
@@ -388,15 +414,26 @@ router.post(
         targetDate: day,
         monthlySavings: 0,
         linkedAccountIds: [],
+      }], { session });
+      return { planId: String(fresh._id) };
       });
-      res.status(201).json({ plan, forecast: await forecastForPlan(plan, userId), split: splitOf(plan) });
+      const plan = await Plan.findById(created.body.planId);
+      if (!plan) throw new HttpError(404, 'Ese plan no existe.');
+      sendOutcome(res, { ...created, body: { plan, forecast: await forecastForPlan(plan, userId), split: splitOf(plan) } });
       return;
     }
-    const plan = await Plan.create({ userId, ...(await withBuys(userId, body, readPlan(body), null)) });
-    await syncInvestPlan(plan);
-    await remindDuePayments(userId);
-    const forecast = await forecastForPlan(plan, userId);
-    res.status(201).json({ plan, forecast });
+    const data = await withBuys(userId, body, readPlan(body), null);
+    const created = await idempotentTransaction(userId, idempotencyOf(req, 'POST /api/plans', body), 201, async (session) => {
+      const [fresh] = await Plan.create([{ userId, ...data }], { session });
+      return { planId: String(fresh._id) };
+    });
+    const plan = await Plan.findById(created.body.planId);
+    if (!plan) throw new HttpError(404, 'Ese plan no existe.');
+    if (!created.replayed) {
+      await syncInvestPlan(plan);
+      await remindDuePayments(userId);
+    }
+    sendOutcome(res, { ...created, body: { plan, forecast: await forecastForPlan(plan, userId) } });
   }),
 );
 
@@ -472,65 +509,70 @@ router.post(
     const body = (req.body || {}) as Record<string, unknown>;
     const key = asText(body.key, 'El apunte', 120);
     const remove = body.remove === true;
-    const plan = await Plan.findOne({ _id: asId(req.params.id, 'El plan'), userId });
+    // B027 (cierre de la etapa 03): con clave y transacción; repetir tras perder la respuesta no lo apunta otra vez.
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${String(req.params.id)}/entry`, req.body || {}), 200, async (session) => {
+      const plan = await Plan.findOne({ _id: asId(req.params.id, 'El plan'), userId }).session(session);
+      if (!plan) throw new HttpError(404, 'Ese plan no existe.');
+      const [kind, id, occurrence] = key.split(':');
+      if (kind === 'expense' || kind === 'income') {
+        const list = kind === 'expense' ? plan.plannedExpenses : plan.incomes;
+        const item = list.find((row) => String(row._id) === id);
+        if (!item) throw new HttpError(404, 'Ese apunte no está en el plan.');
+        if (remove) {
+          list.pull(item._id);
+        } else {
+          item.name = asText(body.name, 'El nombre', 80);
+          item.amount = asMoney(body.amount, 'El importe');
+          item.date = asDay(body.date, 'La fecha');
+          if (typeof body.image === 'string') item.image = asPicture(body.image);
+        }
+      } else if (kind === 'recurring') {
+        const item = plan.recurring.find((row) => String(row._id) === id);
+        if (!item) throw new HttpError(404, 'Ese apunte no está en el plan.');
+        if (remove) {
+          plan.recurring.pull(item._id);
+        } else {
+          item.name = asText(body.name, 'El nombre', 80);
+          item.amount = asMoney(body.amount, 'El importe');
+          const day = Math.round(asMoney(body.dayOfMonth ?? occurrence, 'El día'));
+          if (day > 31) throw new HttpError(400, 'El día del mes no puede pasar de 31.');
+          item.dayOfMonth = day;
+        }
+      } else if (kind === 'interval') {
+        const item = plan.intervals.find((row) => String(row._id) === id);
+        if (!item) throw new HttpError(404, 'Ese apunte no está en el plan.');
+        if (remove) {
+          plan.intervals.pull(item._id);
+        } else {
+          item.name = asText(body.name, 'El nombre', 80);
+          item.amount = asMoney(body.amount, 'El importe');
+          const weeks = Math.round(asMoney(body.everyWeeks, 'Las semanas'));
+          if (weeks > 52) throw new HttpError(400, 'El intervalo no puede pasar de 52 semanas.');
+          item.everyWeeks = weeks;
+        }
+      } else if (kind === 'savings') {
+        const day = asDay(id, 'La fecha');
+        const kept = plan.savingsAdjustments.filter((item) => item.date !== day);
+        plan.savingsAdjustments.splice(0, plan.savingsAdjustments.length);
+        for (const row of kept) plan.savingsAdjustments.push({ date: row.date, amount: row.amount, name: row.name || '' });
+        if (remove) {
+          if (!plan.savingsSkipped.includes(day)) plan.savingsSkipped.push(day);
+          plan.savingsPaid = (plan.savingsPaid || []).filter((item) => item !== day);
+        } else {
+          const amount = asMoney(body.amount, 'El importe');
+          const name = asText(body.name ?? '', 'El nombre', 80, false);
+          plan.savingsAdjustments.push({ date: day, amount, name });
+          plan.savingsSkipped = (plan.savingsSkipped || []).filter((item) => item !== day);
+        }
+      } else {
+        throw new HttpError(400, 'No se reconoce ese apunte.');
+      }
+      await plan.save({ session });
+      return { planId: String(plan._id) };
+    });
+    const plan = await Plan.findById(outcome.body.planId);
     if (!plan) throw new HttpError(404, 'Ese plan no existe.');
-    const [kind, id, occurrence] = key.split(':');
-    if (kind === 'expense' || kind === 'income') {
-      const list = kind === 'expense' ? plan.plannedExpenses : plan.incomes;
-      const item = list.find((row) => String(row._id) === id);
-      if (!item) throw new HttpError(404, 'Ese apunte no está en el plan.');
-      if (remove) {
-        list.pull(item._id);
-      } else {
-        item.name = asText(body.name, 'El nombre', 80);
-        item.amount = asMoney(body.amount, 'El importe');
-        item.date = asDay(body.date, 'La fecha');
-        if (typeof body.image === 'string') item.image = asPicture(body.image);
-      }
-    } else if (kind === 'recurring') {
-      const item = plan.recurring.find((row) => String(row._id) === id);
-      if (!item) throw new HttpError(404, 'Ese apunte no está en el plan.');
-      if (remove) {
-        plan.recurring.pull(item._id);
-      } else {
-        item.name = asText(body.name, 'El nombre', 80);
-        item.amount = asMoney(body.amount, 'El importe');
-        const day = Math.round(asMoney(body.dayOfMonth ?? occurrence, 'El día'));
-        if (day > 31) throw new HttpError(400, 'El día del mes no puede pasar de 31.');
-        item.dayOfMonth = day;
-      }
-    } else if (kind === 'interval') {
-      const item = plan.intervals.find((row) => String(row._id) === id);
-      if (!item) throw new HttpError(404, 'Ese apunte no está en el plan.');
-      if (remove) {
-        plan.intervals.pull(item._id);
-      } else {
-        item.name = asText(body.name, 'El nombre', 80);
-        item.amount = asMoney(body.amount, 'El importe');
-        const weeks = Math.round(asMoney(body.everyWeeks, 'Las semanas'));
-        if (weeks > 52) throw new HttpError(400, 'El intervalo no puede pasar de 52 semanas.');
-        item.everyWeeks = weeks;
-      }
-    } else if (kind === 'savings') {
-      const day = asDay(id, 'La fecha');
-      const kept = plan.savingsAdjustments.filter((item) => item.date !== day);
-      plan.savingsAdjustments.splice(0, plan.savingsAdjustments.length);
-      for (const row of kept) plan.savingsAdjustments.push({ date: row.date, amount: row.amount, name: row.name || '' });
-      if (remove) {
-        if (!plan.savingsSkipped.includes(day)) plan.savingsSkipped.push(day);
-        plan.savingsPaid = (plan.savingsPaid || []).filter((item) => item !== day);
-      } else {
-        const amount = asMoney(body.amount, 'El importe');
-        const name = asText(body.name ?? '', 'El nombre', 80, false);
-        plan.savingsAdjustments.push({ date: day, amount, name });
-        plan.savingsSkipped = (plan.savingsSkipped || []).filter((item) => item !== day);
-      }
-    } else {
-      throw new HttpError(400, 'No se reconoce ese apunte.');
-    }
-    await plan.save();
-    const forecast = await forecastForPlan(plan, userId);
-    res.json({ plan, forecast });
+    sendOutcome(res, { ...outcome, body: { plan, forecast: await forecastForPlan(plan, userId) } });
   }),
 );
 
@@ -539,24 +581,29 @@ router.post(
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
     const body = (req.body || {}) as Record<string, unknown>;
-    const plan = await Plan.findOne({ _id: asId(req.params.id, 'El plan'), userId });
+    // B027 (cierre de la etapa 03): con clave y transacción; repetir tras perder la respuesta no lo apunta otra vez.
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${String(req.params.id)}/fixed`, req.body || {}), 201, async (session) => {
+      const plan = await Plan.findOne({ _id: asId(req.params.id, 'El plan'), userId }).session(session);
+      if (!plan) throw new HttpError(404, 'Ese plan no existe.');
+      const name = asText(body.name, 'El nombre', 80);
+      const amount = asMoney(body.amount, 'El importe');
+      const direction = body.direction === 'in' ? 'in' : 'out';
+      if (body.rhythm === 'weeks') {
+        const weeks = Math.round(asMoney(body.everyWeeks, 'Las semanas'));
+        if (weeks < 1 || weeks > 52) throw new HttpError(400, 'Las semanas tienen que estar entre 1 y 52.');
+        plan.intervals.push({ name, amount, everyWeeks: weeks, startDate: asDay(body.startDate, 'La fecha'), direction });
+      } else {
+        const day = Math.round(asMoney(body.dayOfMonth, 'El día'));
+        if (day < 1 || day > 31) throw new HttpError(400, 'El día del mes tiene que estar entre 1 y 31.');
+        plan.recurring.push({ name, amount, dayOfMonth: day, direction });
+      }
+      await plan.save({ session });
+      return { planId: String(plan._id) };
+    });
+    const plan = await Plan.findById(outcome.body.planId);
     if (!plan) throw new HttpError(404, 'Ese plan no existe.');
-    const name = asText(body.name, 'El nombre', 80);
-    const amount = asMoney(body.amount, 'El importe');
-    const direction = body.direction === 'in' ? 'in' : 'out';
-    if (body.rhythm === 'weeks') {
-      const weeks = Math.round(asMoney(body.everyWeeks, 'Las semanas'));
-      if (weeks < 1 || weeks > 52) throw new HttpError(400, 'Las semanas tienen que estar entre 1 y 52.');
-      plan.intervals.push({ name, amount, everyWeeks: weeks, startDate: asDay(body.startDate, 'La fecha'), direction });
-    } else {
-      const day = Math.round(asMoney(body.dayOfMonth, 'El día'));
-      if (day < 1 || day > 31) throw new HttpError(400, 'El día del mes tiene que estar entre 1 y 31.');
-      plan.recurring.push({ name, amount, dayOfMonth: day, direction });
-    }
-    await plan.save();
-    await remindDuePayments(userId);
-    const forecast = await forecastForPlan(plan, userId);
-    res.status(201).json({ plan, forecast });
+    if (!outcome.replayed) await remindDuePayments(userId);
+    sendOutcome(res, { ...outcome, body: { plan, forecast: await forecastForPlan(plan, userId) } });
   }),
 );
 
@@ -565,21 +612,26 @@ router.post(
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
     const body = (req.body || {}) as Record<string, unknown>;
-    const plan = await Plan.findOne({ _id: asId(req.params.id, 'El plan'), userId });
+    // B027 (cierre de la etapa 03): con clave y transacción; repetir tras perder la respuesta no lo apunta otra vez.
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${String(req.params.id)}/extra`, req.body || {}), 201, async (session) => {
+      const plan = await Plan.findOne({ _id: asId(req.params.id, 'El plan'), userId }).session(session);
+      if (!plan) throw new HttpError(404, 'Ese plan no existe.');
+      const entry = {
+        name: asText(body.name, 'El nombre', 80),
+        amount: asMoney(body.amount, 'El importe'),
+        date: asDay(body.date, 'La fecha'),
+        paid: body.paid === true,
+        image: asPicture(body.image),
+      };
+      if (body.direction === 'in') plan.incomes.push({ ...entry, status: 'confirmed', surprise: true });
+      else plan.plannedExpenses.push({ ...entry, surprise: true });
+      await plan.save({ session });
+      return { planId: String(plan._id) };
+    });
+    const plan = await Plan.findById(outcome.body.planId);
     if (!plan) throw new HttpError(404, 'Ese plan no existe.');
-    const entry = {
-      name: asText(body.name, 'El nombre', 80),
-      amount: asMoney(body.amount, 'El importe'),
-      date: asDay(body.date, 'La fecha'),
-      paid: body.paid === true,
-      image: asPicture(body.image),
-    };
-    if (body.direction === 'in') plan.incomes.push({ ...entry, status: 'confirmed', surprise: true });
-    else plan.plannedExpenses.push({ ...entry, surprise: true });
-    await plan.save();
-    await remindDuePayments(userId);
-    const forecast = await forecastForPlan(plan, userId);
-    res.status(201).json({ plan, forecast });
+    if (!outcome.replayed) await remindDuePayments(userId);
+    sendOutcome(res, { ...outcome, body: { plan, forecast: await forecastForPlan(plan, userId) } });
   }),
 );
 
@@ -1063,25 +1115,32 @@ router.post(
   '/:id/liquidacion/:sid/pagado',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const plan = await loadTrip(userId, String(req.params.id));
-    if (tripPhase(plan) !== 'settling') throw new HttpError(400, 'El reparto no está en liquidación.');
-    const row = loadSettlement(plan, String(req.params.sid || ''));
-    if (String(row.fromId) !== userId) throw new HttpError(403, 'Solo quien tiene que pagar puede indicarlo.');
-    if (row.status !== 'pending' && row.status !== 'disputed') throw new HttpError(400, 'Este pago no se puede marcar ahora.');
-    const now = new Date();
-    row.status = 'awaiting_confirmation';
-    row.paymentReportedAt = now;
-    row.statusAt = now;
-    row.reminded24 = false;
-    row.reminded72 = false;
-    row.events.push({ at: now, userId, action: 'reported', note: 'Ha indicado que ya ha pagado.' });
-    const actor = memberName(plan, userId);
-    const receiver = memberName(plan, String(row.toId));
-    const amount = moneyLabel(row.amount);
-    logActivity(plan, `${actor} indica que ha pagado`, `${amount} a ${receiver}.`, 'reported', row._id);
-    await plan.save();
-    await tell(String(plan._id), [String(row.toId)], `${actor} indica que te ha pagado ${amount}`, `En «${plan.name}». ¿Has recibido el dinero?`);
-    res.json({ ok: true });
+    // B027: el paso de la liquidación con clave y transacción; el aviso solo sale una vez, tras confirmar.
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${String(req.params.id)}/liquidacion/${String(req.params.sid)}/pagado`, {}), 200, async (session) => {
+      const plan = await loadTrip(userId, String(req.params.id), session);
+      if (tripPhase(plan) !== 'settling') throw new HttpError(400, 'El reparto no está en liquidación.');
+      const row = loadSettlement(plan, String(req.params.sid || ''));
+      if (String(row.fromId) !== userId) throw new HttpError(403, 'Solo quien tiene que pagar puede indicarlo.');
+      if (row.status !== 'pending' && row.status !== 'disputed') throw new HttpError(400, 'Este pago no se puede marcar ahora.');
+      const now = new Date();
+      row.status = 'awaiting_confirmation';
+      row.paymentReportedAt = now;
+      row.statusAt = now;
+      row.reminded24 = false;
+      row.reminded72 = false;
+      row.events.push({ at: now, userId, action: 'reported', note: 'Ha indicado que ya ha pagado.' });
+      const actor = memberName(plan, userId);
+      const receiver = memberName(plan, String(row.toId));
+      const amount = moneyLabel(row.amount);
+      logActivity(plan, `${actor} indica que ha pagado`, `${amount} a ${receiver}.`, 'reported', row._id);
+      await plan.save({ session });
+      return { ok: true as const, planId: String(plan._id), planName: plan.name, toId: String(row.toId), actor, receiver, amount };
+    });
+    if (!outcome.replayed) {
+      const { planId, planName, toId, actor, amount } = outcome.body;
+      await tell(planId, [toId], `${actor} indica que te ha pagado ${amount}`, `En «${planName}». ¿Has recibido el dinero?`);
+    }
+    sendOutcome(res, { ...outcome, body: { ok: true } });
   }),
 );
 
@@ -1089,32 +1148,36 @@ router.post(
   '/:id/liquidacion/:sid/recibido',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const plan = await loadTrip(userId, String(req.params.id));
-    if (tripPhase(plan) !== 'settling') throw new HttpError(400, 'El reparto no está en liquidación.');
-    const row = loadSettlement(plan, String(req.params.sid || ''));
-    if (String(row.toId) !== userId) throw new HttpError(403, 'Solo quien tiene que recibir puede confirmarlo.');
-    if (String(row.fromId) === userId) throw new HttpError(403, 'No puedes confirmar un pago que te haces a ti.');
-    if (row.status !== 'awaiting_confirmation') throw new HttpError(400, 'Todavía no hay un pago que confirmar.');
-    const now = new Date();
-    row.status = 'confirmed';
-    row.confirmedAt = now;
-    row.statusAt = now;
-    row.reminded24 = false;
-    row.reminded72 = false;
-    row.events.push({ at: now, userId, action: 'confirmed', note: 'Ha confirmado que le ha llegado.' });
-    const actor = memberName(plan, userId);
-    const payer = memberName(plan, String(row.fromId));
-    const amount = moneyLabel(row.amount);
-    const closed = plan.settlements.every((item) => item.status === 'confirmed');
-    if (closed) plan.tripStatus = 'done';
-    logActivity(plan, `${actor} ha confirmado el pago`, `${payer} le ha pagado ${amount}.${closed ? ' El reparto está cerrado.' : ''}`, 'confirmed', row._id);
-    await plan.save();
-    await tell(String(plan._id), [String(row.fromId)], `${actor} ha confirmado el pago`, closed ? `${amount} recibidos. El reparto está cerrado.` : `${amount} recibidos.`);
-    if (closed) {
-      const rest = plan.members.map((item) => String(item.userId)).filter((id) => id !== userId && id !== String(row.fromId));
-      await tell(String(plan._id), rest, `«${plan.name}» está cerrado`, 'Todos los pagos están confirmados.');
+    // B027: el paso de la liquidación con clave y transacción; el aviso solo sale una vez, tras confirmar.
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${String(req.params.id)}/liquidacion/${String(req.params.sid)}/recibido`, {}), 200, async (session) => {
+      const plan = await loadTrip(userId, String(req.params.id), session);
+      if (tripPhase(plan) !== 'settling') throw new HttpError(400, 'El reparto no está en liquidación.');
+      const row = loadSettlement(plan, String(req.params.sid || ''));
+      if (String(row.toId) !== userId) throw new HttpError(403, 'Solo quien tiene que recibir puede confirmarlo.');
+      if (String(row.fromId) === userId) throw new HttpError(403, 'No puedes confirmar un pago que te haces a ti.');
+      if (row.status !== 'awaiting_confirmation') throw new HttpError(400, 'Todavía no hay un pago que confirmar.');
+      const now = new Date();
+      row.status = 'confirmed';
+      row.confirmedAt = now;
+      row.statusAt = now;
+      row.reminded24 = false;
+      row.reminded72 = false;
+      row.events.push({ at: now, userId, action: 'confirmed', note: 'Ha confirmado que le ha llegado.' });
+      const actor = memberName(plan, userId);
+      const payer = memberName(plan, String(row.fromId));
+      const amount = moneyLabel(row.amount);
+      const closed = plan.settlements.every((item) => item.status === 'confirmed');
+      if (closed) plan.tripStatus = 'done';
+      logActivity(plan, `${actor} ha confirmado el pago`, `${payer} le ha pagado ${amount}.${closed ? ' El reparto está cerrado.' : ''}`, 'confirmed', row._id);
+      await plan.save({ session });
+      return { ok: true as const, planId: String(plan._id), planName: plan.name, fromId: String(row.fromId), rest: closed ? plan.members.map((item) => String(item.userId)).filter((id) => id !== userId && id !== String(row.fromId)) : [], actor, amount, closed, status: plan.tripStatus };
+    });
+    if (!outcome.replayed) {
+      const { planId, planName, fromId, rest, actor, amount, closed } = outcome.body;
+      await tell(planId, [fromId], `${actor} ha confirmado el pago`, closed ? `${amount} recibidos. El reparto está cerrado.` : `${amount} recibidos.`);
+      if (closed) await tell(planId, rest, `«${planName}» está cerrado`, 'Todos los pagos están confirmados.');
     }
-    res.json({ ok: true, status: plan.tripStatus });
+    sendOutcome(res, { ...outcome, body: { ok: true, status: outcome.body.status } });
   }),
 );
 
@@ -1122,24 +1185,31 @@ router.post(
   '/:id/liquidacion/:sid/no-recibido',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const plan = await loadTrip(userId, String(req.params.id));
-    if (tripPhase(plan) !== 'settling') throw new HttpError(400, 'El reparto no está en liquidación.');
-    const row = loadSettlement(plan, String(req.params.sid || ''));
-    if (String(row.toId) !== userId) throw new HttpError(403, 'Solo quien tiene que recibir puede rechazarlo.');
-    if (String(row.fromId) === userId) throw new HttpError(403, 'No puedes confirmar un pago que te haces a ti.');
-    if (row.status !== 'awaiting_confirmation') throw new HttpError(400, 'Todavía no hay un pago que confirmar.');
-    const now = new Date();
-    row.status = 'disputed';
-    row.statusAt = now;
-    row.reminded24 = false;
-    row.reminded72 = false;
-    row.events.push({ at: now, userId, action: 'disputed', note: 'Ha dicho que no le ha llegado.' });
-    const actor = memberName(plan, userId);
-    const amount = moneyLabel(row.amount);
-    logActivity(plan, `${actor} no ha recibido el pago`, `${amount} siguen pendientes.`, 'disputed', row._id);
-    await plan.save();
-    await tell(String(plan._id), [String(row.fromId)], `${actor} no ha recibido ${amount}`, `En «${plan.name}» el pago sigue abierto.`);
-    res.json({ ok: true });
+    // B027: el paso de la liquidación con clave y transacción; el aviso solo sale una vez, tras confirmar.
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `POST /api/plans/${String(req.params.id)}/liquidacion/${String(req.params.sid)}/no-recibido`, {}), 200, async (session) => {
+      const plan = await loadTrip(userId, String(req.params.id), session);
+      if (tripPhase(plan) !== 'settling') throw new HttpError(400, 'El reparto no está en liquidación.');
+      const row = loadSettlement(plan, String(req.params.sid || ''));
+      if (String(row.toId) !== userId) throw new HttpError(403, 'Solo quien tiene que recibir puede rechazarlo.');
+      if (String(row.fromId) === userId) throw new HttpError(403, 'No puedes confirmar un pago que te haces a ti.');
+      if (row.status !== 'awaiting_confirmation') throw new HttpError(400, 'Todavía no hay un pago que confirmar.');
+      const now = new Date();
+      row.status = 'disputed';
+      row.statusAt = now;
+      row.reminded24 = false;
+      row.reminded72 = false;
+      row.events.push({ at: now, userId, action: 'disputed', note: 'Ha dicho que no le ha llegado.' });
+      const actor = memberName(plan, userId);
+      const amount = moneyLabel(row.amount);
+      logActivity(plan, `${actor} no ha recibido el pago`, `${amount} siguen pendientes.`, 'disputed', row._id);
+      await plan.save({ session });
+      return { ok: true as const, planId: String(plan._id), planName: plan.name, fromId: String(row.fromId), actor, amount };
+    });
+    if (!outcome.replayed) {
+      const { planId, planName, fromId, actor, amount } = outcome.body;
+      await tell(planId, [fromId], `${actor} no ha recibido ${amount}`, `En «${planName}» el pago sigue abierto.`);
+    }
+    sendOutcome(res, { ...outcome, body: { ok: true } });
   }),
 );
 

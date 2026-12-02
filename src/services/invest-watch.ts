@@ -9,6 +9,7 @@ import { Quote } from '../models/Quote.js';
 import { User } from '../models/User.js';
 import { asDay, asMoney } from '../validate.js';
 import { sendToUser } from './push.js';
+import type mongoose from 'mongoose';
 
 const PRICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -385,7 +386,14 @@ export async function checkInvestPlans(): Promise<void> {
 /** Marca o desmarca a mano una tanda que no viene de Movimientos. */
 /** Cambia el importe o la fecha de una tanda, o la quita del plan si `change` es null. */
 export async function editBuy(userId: string, planId: string, buyId: string, change: { amount: number; date: string } | null) {
-  const plan = await Plan.findOne({ _id: planId, userId, kind: 'inversion' });
+  const plan = await changeBuyInSession(null, userId, planId, buyId, change);
+  await afterBuyChange(userId, plan, buyId);
+  return plan;
+}
+
+/** Cambiar o quitar una tanda dentro de la transacción del llamante (B027): solo el estado del plan. */
+export async function changeBuyInSession(session: mongoose.ClientSession | null, userId: string, planId: string, buyId: string, change: { amount: number; date: string } | null) {
+  const plan = await Plan.findOne({ _id: planId, userId, kind: 'inversion' }).session(session);
   if (!plan) throw new HttpError(404, 'Ese plan no existe.');
   const buy = (plan.buys || []).find((row) => String(row._id) === buyId);
   if (!buy) throw new HttpError(404, 'Esa tanda no está en el plan.');
@@ -400,13 +408,34 @@ export async function editBuy(userId: string, planId: string, buyId: string, cha
     if ((plan.buys || []).length <= 1) throw new HttpError(400, 'El plan necesita al menos una tanda. Si ya no lo quieres, borra el plan.');
     plan.buys?.pull(buy._id);
   }
+  await plan.save({ session });
+  return plan;
+}
+
+/** Lo derivado de cambiar una tanda (avisos y relleno con las compras): fuera de la transacción, recalculable. */
+export async function afterBuyChange(userId: string, plan: PlanDoc, buyId: string) {
   await Notification.deleteMany({ userId, quoteKey: { $regex: `^plan-inv:${plan._id}:(day|eve):${buyId}:` } });
+  await syncInvestPlan(plan, true);
+}
+
+export async function settleBuy(userId: string, planId: string, buyId: string, done: boolean, price: number | null) {
+  const live = done && price == null ? await livePriceForBuy(userId, planId, buyId) : price;
+  const plan = await markBuyInSession(null, userId, planId, buyId, done, live);
   await syncInvestPlan(plan, true);
   return plan;
 }
 
-export async function settleBuy(userId: string, planId: string, buyId: string, done: boolean, price: number | null) {
+/** Precio actual del activo de una tanda (fuera de cualquier transacción: es una llamada externa). */
+export async function livePriceForBuy(userId: string, planId: string, buyId: string): Promise<number | null> {
   const plan = await Plan.findOne({ _id: planId, userId, kind: 'inversion' });
+  const buy = (plan?.buys || []).find((row) => String(row._id) === buyId);
+  if (!buy) return null;
+  return (await pricesFor([buy.asset]))[buy.asset] ?? null;
+}
+
+/** Marcar una tanda como comprada (o desmarcarla) con el precio ya resuelto, en la transacción del llamante (B027). */
+export async function markBuyInSession(session: mongoose.ClientSession | null, userId: string, planId: string, buyId: string, done: boolean, price: number | null) {
+  const plan = await Plan.findOne({ _id: planId, userId, kind: 'inversion' }).session(session);
   if (!plan) throw new HttpError(404, 'Ese plan no existe.');
   const buy = (plan.buys || []).find((row) => String(row._id) === buyId);
   if (!buy) throw new HttpError(404, 'Esa compra no está en el plan.');
@@ -415,8 +444,7 @@ export async function settleBuy(userId: string, planId: string, buyId: string, d
   }
   const user = await User.findById(userId).select('timezone');
   const today = todayKey(user?.timezone || 'Europe/Madrid');
-  const live = done ? price ?? (await pricesFor([buy.asset]))[buy.asset] : null;
-  buy.set({ manual: done, manualAt: done ? today : '', manualPrice: done ? live ?? null : null });
-  await syncInvestPlan(plan, true);
+  buy.set({ manual: done, manualAt: done ? today : '', manualPrice: done ? price ?? null : null });
+  await plan.save({ session });
   return plan;
 }
