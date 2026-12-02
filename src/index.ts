@@ -22,6 +22,7 @@ import investmentRoutes from './routes/investments.js';
 import financeRoutes from './routes/finance.js';
 import planningRoutes from './routes/planning.js';
 import importRoutes from './routes/imports.js';
+import aiRoutes from './routes/ai.js';
 import { startMarketLoop } from './services/market.js';
 import { startReminderLoop } from './services/plan-reminders.js';
 import { startSkinportFeed } from './services/skinport-feed.js';
@@ -75,6 +76,7 @@ app.use('/api/investments', investmentRoutes);
 app.use('/api/finance', financeRoutes);
 app.use('/api/planning', planningRoutes);
 app.use('/api/imports', importRoutes);
+app.use('/api/ai', aiRoutes);
 
 const clientDist = process.env.CLIENT_DIST?.trim();
 if (clientDist && fs.existsSync(clientDist)) {
