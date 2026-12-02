@@ -244,6 +244,26 @@ describe('5.H: entrada rápida y movimientos agrupados', () => {
     assert.equal(await balanceOf(theirs), 100);
   });
 
+  it('significado explícito (2.1): se corrige sin tocar importes ni saldos, solo si encaja y solo lo propio', async () => {
+    const { userId, token } = await person();
+    const a = await bank(userId, 1_000);
+    const made = await call(token, 'POST', '/api/movements', { type: 'expense', date: '2026-11-10', amount: 300, currency: 'EUR', category: 'Hipoteca', description: 'Cuota', accountId: a, applyToBalances: true, flowKind: 'debt_principal' }, testKey(`fk1-${seq}`));
+    assert.equal(made.status, 201);
+    const id = String(made.body.id);
+    assert.equal((await Movement.findById(id).lean())!.flowKind, 'debt_principal');
+    const bad = await call(token, 'PATCH', `/api/movements/${id}/flow`, { flowKind: 'dividend' }, testKey(`fk2-${seq}`));
+    assert.equal(bad.status, 400);
+    const fixed = await call(token, 'PATCH', `/api/movements/${id}/flow`, { flowKind: 'debt_interest' }, testKey(`fk3-${seq}`));
+    assert.equal(fixed.status, 200);
+    assert.equal((await Movement.findById(id).lean())!.flowKind, 'debt_interest');
+    assert.equal(await balanceOf(a), 700);
+    const stranger = await person();
+    assert.equal((await call(stranger.token, 'PATCH', `/api/movements/${id}/flow`, { flowKind: 'expense' }, testKey(`fk4-${seq}`))).status, 404);
+    // Cambiar el tipo a ingreso quita un significado que ya no encaja.
+    await call(token, 'PATCH', `/api/movements/${id}`, { type: 'income', date: '2026-11-10', amount: 300, currency: 'EUR', category: 'Hipoteca', description: 'Cuota', accountId: a, applyToBalances: true }, testKey(`fk5-${seq}`));
+    assert.equal((await Movement.findById(id).lean())!.flowKind, undefined);
+  });
+
   it('corrección rápida de saldo: un ajuste, nunca ingreso ni gasto, y repetirla con la misma clave no duplica', async () => {
     const { userId, token } = await person();
     const a = await bank(userId, 410);

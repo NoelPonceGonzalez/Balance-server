@@ -661,6 +661,9 @@ export interface PlanRecurring {
   dayOfMonth: number;
   paidDates?: string[];
   direction?: 'in' | 'out';
+  /** MACROFASE 03 (2.2): fechas omitidas a propósito y fecha desde la que el fijo está cancelado. */
+  skippedDates?: string[];
+  endsOn?: string | null;
 }
 
 export interface PlanInterval {
@@ -671,6 +674,15 @@ export interface PlanInterval {
   startDate: string;
   paidDates?: string[];
   direction?: 'in' | 'out';
+  skippedDates?: string[];
+  endsOn?: string | null;
+}
+
+/** Un fijo no cuenta ese día si se omitió o si ya está cancelado (lo pagado antes sigue contando). */
+export function fixedOff(item: { skippedDates?: string[]; endsOn?: string | null; paidDates?: string[] }, day: string): boolean {
+  if (item.paidDates?.includes(day)) return false;
+  if (item.skippedDates?.includes(day)) return true;
+  return Boolean(item.endsOn && day >= item.endsOn);
 }
 
 export interface PlanScenario {
@@ -871,7 +883,7 @@ function ledgerEvents(plan: SavingsPlanInput, fromDay: string, endDay: string, t
     if (day < plan.startDate) continue;
     for (const item of plan.recurring) {
       const due = Math.min(Math.max(1, item.dayOfMonth), dim);
-      if (dayOfMonth(day) === due && item.amount > 0) {
+      if (dayOfMonth(day) === due && item.amount > 0 && !fixedOff(item, day)) {
         const incoming = item.direction === 'in';
         const markKey = item.id ? `recurring:${item.id}:${day}` : undefined;
         const row = confirmed(plan, markKey);
@@ -889,7 +901,7 @@ function ledgerEvents(plan: SavingsPlanInput, fromDay: string, endDay: string, t
       }
     }
     for (const item of plan.intervals ?? []) {
-      if (!intervalHits(item, day)) continue;
+      if (!intervalHits(item, day) || fixedOff(item, day)) continue;
       const weeks = Math.max(1, Math.round(item.everyWeeks || 1));
       const incoming = item.direction === 'in';
       const markKey = item.id ? `interval:${item.id}:${day}` : undefined;
@@ -1153,7 +1165,7 @@ function walk(
       const key = item.id ? `recurring:${item.id}:${day}` : '';
       const row = confirmed(plan, key);
       const inside = Boolean(key && plan.includedUntil && day <= plan.includedUntil && row?.done !== false);
-      if (day >= plan.startDate && dayOfMonth(day) === due && !inside && counts(day, row?.done === true || item.paidDates?.includes(day) === true, row)) {
+      if (day >= plan.startDate && dayOfMonth(day) === due && !inside && !fixedOff(item, day) && counts(day, row?.done === true || item.paidDates?.includes(day) === true, row)) {
         const amount = row?.done && row.amount > 0 ? row.amount : item.amount;
         balance = roundMoney(balance + (item.direction === 'in' ? amount : -amount));
       }
@@ -1163,7 +1175,7 @@ function walk(
         const key = item.id ? `interval:${item.id}:${day}` : '';
         const row = confirmed(plan, key);
         const inside = Boolean(key && plan.includedUntil && day <= plan.includedUntil && row?.done !== false);
-        if (intervalHits(item, day) && !inside && counts(day, row?.done === true || item.paidDates?.includes(day) === true, row)) {
+        if (intervalHits(item, day) && !inside && !fixedOff(item, day) && counts(day, row?.done === true || item.paidDates?.includes(day) === true, row)) {
           const amount = row?.done && row.amount > 0 ? row.amount : item.amount;
           balance = roundMoney(balance + (item.direction === 'in' ? amount : -amount));
         }

@@ -7,6 +7,8 @@ import { createMovementOnce, createSwapOnce, deleteMovementOnce, updateMovementO
 import { idempotencyOf, sendOutcome } from '../services/idempotency.js';
 import { syncInvestPlans } from '../services/invest-watch.js';
 import { findOverlaps } from '../services/quick-entry.js';
+import { setFlowKindOnce } from '../services/quick-entry.js';
+import { FLOW_KINDS } from '../domain/flows.js';
 import { PERIOD_KINDS, PERIOD_TYPES, type MovementPeriod } from '../domain/period.js';
 
 const router = Router();
@@ -29,6 +31,12 @@ function readPeriod(raw: unknown): MovementPeriod | null {
   const kind = value.kind as MovementPeriod['kind'];
   if (!PERIOD_KINDS.includes(kind)) throw new HttpError(400, 'El periodo tiene que ser una semana, un mes o unas fechas.', 'invalid_period');
   return { kind, from: asDay(value.from, 'El inicio del periodo'), to: asDay(value.to, 'El final del periodo') };
+}
+
+function readFlowKind(raw: unknown): string | null {
+  if (raw == null || raw === '') return null;
+  if (typeof raw !== 'string' || !(FLOW_KINDS as readonly string[]).includes(raw)) throw new HttpError(400, 'El significado del movimiento no es válido.', 'invalid_flow_kind');
+  return raw;
 }
 
 function readInput(body: Record<string, unknown>): MovementInput {
@@ -59,6 +67,8 @@ function readInput(body: Record<string, unknown>): MovementInput {
     ...(body.period !== undefined ? { period: readPeriod(body.period) } : {}),
     // 5.B.6: retención (solo en dividendos y otros cobros de inversión). Informativa: no mueve saldos.
     ...(body.withholding !== undefined ? { withholding: type === 'reward' ? asOptionalMoney(body.withholding, 'La retención') : null } : {}),
+    // MACROFASE 03 (2.1): significado financiero explícito (el libro comprueba que encaja con el tipo).
+    ...(body.flowKind !== undefined ? { flowKind: readFlowKind(body.flowKind) } : {}),
   };
 }
 
@@ -153,6 +163,20 @@ router.post(
     const outcome = await createSwapOnce(userId, sell, buy, idempotencyOf(req, 'POST /api/movements/swap', { sell: intentOf(sell), buy: intentOf(buy) }));
     await syncInvestPlans(userId);
     sendOutcome(res, outcome);
+  }),
+);
+
+/**
+ * MACROFASE 03 (2.1): corregir solo el significado financiero (p. ej. confirmar que un gasto es principal de deuda).
+ * No cambia importes, saldos, posiciones ni el informe fiscal.
+ */
+router.patch(
+  '/:id/flow',
+  asyncRoute(async (req, res) => {
+    const userId = owner(req as AuthRequest);
+    const id = asId(req.params.id, 'El movimiento') as string;
+    const flowKind = readFlowKind((req.body || {}).flowKind);
+    sendOutcome(res, await setFlowKindOnce(userId, id, flowKind, idempotencyOf(req, `PATCH /api/movements/${id}/flow`, { flowKind })));
   }),
 );
 

@@ -45,6 +45,7 @@ type MoveDoc = {
   fee?: number | null;
   category?: string;
   withholding?: number | null;
+  flowKind?: string | null;
   applyToBalances?: boolean;
   effects?: { costOfSold?: number | null; accountDeltas?: unknown[] } | null;
 };
@@ -67,7 +68,7 @@ async function loadScope(userId: string) {
   const [holdingDocs, moves] = await Promise.all([
     Holding.find({ userId, accountId: { $in: investIds } }).lean(),
     Movement.find({ userId, $or: [{ accountId: { $in: investIds } }, { counterAccountId: { $in: investIds } }] })
-      .select('type date amount currency eurPerUnit accountId counterAccountId holdingId counterHoldingId quantity direction fee category withholding applyToBalances effects')
+      .select('type date amount currency eurPerUnit accountId counterAccountId holdingId counterHoldingId quantity direction fee category withholding flowKind applyToBalances effects')
       .lean(),
   ]);
   return { accounts, invest, holdingDocs, moves: moves as unknown as MoveDoc[] };
@@ -118,8 +119,10 @@ export async function investmentsContract(userId: string) {
     }
     if (doc.type === 'reward' && fromIn) {
       const withholdingEur = eurOf(doc.withholding ?? null, doc);
-      if (holdingId) investMoves.push({ id, type: 'reward', date: doc.date, eur, holdingId, quantity: doc.quantity ?? null, category: doc.category, withholdingEur });
-      else if (eur != null) unlinkedIncome.push({ date: doc.date, eur, kind: incomeKind(doc.category), withholdingEur });
+      // MACROFASE 03 (2.1): el significado explícito (dividendo o interés) manda sobre la categoría.
+      const category = doc.flowKind === 'interest' ? 'Intereses' : doc.flowKind === 'dividend' ? 'Dividendo' : doc.category;
+      if (holdingId) investMoves.push({ id, type: 'reward', date: doc.date, eur, holdingId, quantity: doc.quantity ?? null, category, withholdingEur });
+      else if (eur != null) unlinkedIncome.push({ date: doc.date, eur, kind: incomeKind(category), withholdingEur });
       continue;
     }
     if (doc.type === 'fee' && fromIn) {

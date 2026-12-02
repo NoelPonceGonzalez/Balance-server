@@ -24,6 +24,9 @@ export interface PfMove {
   investDirection?: 1 | -1 | 0;
   period?: { kind: string; from: string; to: string } | null;
   description?: string;
+  /** Significado financiero (explícito o deducido) y si conviene confirmarlo. */
+  kind?: string;
+  review?: boolean;
 }
 
 export interface CategoryNode {

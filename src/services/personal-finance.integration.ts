@@ -22,6 +22,9 @@ const { Plan } = await import('../models/Plan.js');
 const { signToken } = await import('../middleware/auth.js');
 const financeRoutes = (await import('../routes/finance.js')).default;
 const ledger = await import('./ledger.js');
+const { Notification } = await import('../models/Notification.js');
+const { remindDuePayments } = await import('./plan-reminders.js');
+const { todayKey } = await import('../domain/finance.js');
 
 type Input = Parameters<typeof ledger.createMovement>[1];
 let server: Server;
@@ -163,6 +166,27 @@ describe('5.C: Personal Finance', () => {
     // Editar el plan después no borra la categoría ni el estado (van aparte).
     await Plan.updateOne({ _id: plan._id }, { $set: { 'recurring.0.amount': 13.99 } });
     assert.equal((await call(token, 'GET', '/api/finance/fixed')).body.fixed[0].category, 'Suscripciones');
+  });
+
+  it('fijo cancelado u omitido: ni recordatorio ni previsión lo tratan como activo (2.2)', async () => {
+    const { userId, token } = await person();
+    const today = todayKey('Europe/Madrid');
+    const day = Number(today.slice(8, 10));
+    const plan = await Plan.create({
+      userId, name: 'Casa', kind: 'liquidez', openingBalance: 0, startDate: '2026-01-01', targetAmount: 0, targetDate: '2027-12-31', monthlySavings: 0,
+      recurring: [{ name: 'Seguro', amount: 30, dayOfMonth: day }, { name: 'Gimnasio', amount: 40, dayOfMonth: day }],
+    });
+    const [seguro, gym] = plan.recurring.map((row) => String(row._id));
+    await call(token, 'POST', '/api/finance/fixed/state', { planId: String(plan._id), kind: 'recurring', itemId: seguro, action: 'cancel', date: today }, testKey(`c22-${seq}`));
+    await call(token, 'POST', '/api/finance/fixed/state', { planId: String(plan._id), kind: 'recurring', itemId: gym, action: 'tag', subscription: true }, testKey(`c22b-${seq}`));
+    await remindDuePayments(userId);
+    assert.equal(await Notification.countDocuments({ userId, quoteKey: new RegExp(seguro) }), 0);
+    assert.equal(await Notification.countDocuments({ userId, quoteKey: new RegExp(gym) }), 1);
+    const fixed = (await call(token, 'GET', '/api/finance/fixed')).body.fixed;
+    assert.equal(fixed.find((row: { id: string }) => row.id === seguro).status, 'cancelled');
+    // Editar el plan (como hace la pantalla de Planes) no borra el estado.
+    await Plan.updateOne({ _id: plan._id }, { $set: { name: 'Casa nueva', recurring: plan.recurring.map((row) => ({ _id: row._id, name: row.name, amount: row.amount, dayOfMonth: row.dayOfMonth })) } });
+    assert.equal((await Plan.findById(plan._id).lean())!.fixedState.length, 2);
   });
 
   it('aislamiento: nadie ve ni toca lo de otro', async () => {

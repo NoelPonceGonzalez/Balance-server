@@ -39,6 +39,7 @@ import {
 } from '../domain/finance.js';
 import { sameMoney } from '../domain/precision.js';
 import { PERIOD_TYPES, periodProblem, type MovementPeriod } from '../domain/period.js';
+import { flowKindAllowed } from '../domain/flows.js';
 
 type Session = mongoose.ClientSession;
 
@@ -165,6 +166,8 @@ export interface MovementInput {
   period?: MovementPeriod | null;
   /** 5.B.6: retención de un dividendo, informativa (el importe es lo cobrado). Ausente = no se toca al editar. */
   withholding?: number | null;
+  /** MACROFASE 03 (2.1): significado financiero explícito. Ausente = no se toca al editar; null = se deduce. */
+  flowKind?: string | null;
 }
 
 function draftOf(input: MovementInput): MovementDraft {
@@ -250,6 +253,7 @@ export async function insertMovement(
     const books = await loadBooks(userId, session, options.includeArchived === true);
     assertCurrency(books, input);
     assertPeriod(input.period ?? null, input);
+    if (!flowKindAllowed(input.type, input.flowKind)) throw new HttpError(400, 'Ese significado no encaja con el tipo de movimiento.', 'invalid_flow_kind');
     const fingerprint = movementFingerprint({
       accountId: input.accountId,
       type: input.type,
@@ -271,6 +275,7 @@ export async function insertMovement(
           userId,
           ...input,
           period: input.period ?? undefined,
+          flowKind: input.flowKind ?? undefined,
           currency: input.currency.toUpperCase(),
           fingerprint,
           ...origin,
@@ -356,6 +361,10 @@ export async function updateMovementInSession(session: Session, userId: string, 
   await assertNoNewArchived(session, userId, current, input);
   const period = periodAfterEdit(current.get('period'), input);
   assertPeriod(period, input);
+  // El significado guardado se conserva si sigue encajando con el tipo; si no, se quita (se volverá a deducir).
+  if (input.flowKind !== undefined && !flowKindAllowed(input.type, input.flowKind)) throw new HttpError(400, 'Ese significado no encaja con el tipo de movimiento.', 'invalid_flow_kind');
+  const storedKind = (current.get('flowKind') as string | null | undefined) ?? null;
+  const flowKind = input.flowKind !== undefined ? input.flowKind : flowKindAllowed(input.type, storedKind) ? storedKind : null;
   const books = await loadBooks(userId, session, true);
   const reverted = revertEffects(books, readEffects(current.effects));
   if ('error' in reverted) throw new HttpError(400, reverted.error);
@@ -366,6 +375,7 @@ export async function updateMovementInSession(session: Session, userId: string, 
   current.set({
     ...input,
     period: period ?? undefined,
+    flowKind: flowKind ?? undefined,
     currency: input.currency.toUpperCase(),
     fingerprint: movementFingerprint({
       accountId: input.accountId,
@@ -637,6 +647,15 @@ function accountParts(
   return parts;
 }
 
+type FixedStateRow = { kind: string; itemId: unknown; skippedDates?: string[]; cancelledFrom?: string | null };
+
+/** MACROFASE 03 (2.2): estado efectivo de un fijo (omitidos y cancelación) guardado en el propio plan. */
+function fixedStateOf(plan: { fixedState?: FixedStateRow[] | null }, kind: 'recurring' | 'interval', id: string | undefined): { skippedDates?: string[]; endsOn?: string | null } {
+  if (!id) return {};
+  const row = (plan.fixedState || []).find((entry) => entry.kind === kind && String(entry.itemId) === id);
+  return row ? { skippedDates: row.skippedDates || [], endsOn: row.cancelledFrom || null } : {};
+}
+
 function markedLiquidity(
   plan: {
     startDate: string;
@@ -653,6 +672,7 @@ function markedLiquidity(
     plannedExpenses?: { _id?: unknown; name?: string; amount: number; date: string; paid?: boolean; surprise?: boolean; automatic?: boolean; image?: string }[];
     settled?: { key: string; done: boolean; amount?: number }[];
     incomes?: { _id?: unknown; name?: string; amount: number; date: string; status?: 'expected' | 'confirmed'; paid?: boolean; surprise?: boolean; automatic?: boolean; image?: string }[];
+    fixedState?: FixedStateRow[] | null;
   },
   opening: number,
   today: string,
@@ -678,6 +698,7 @@ function markedLiquidity(
       dayOfMonth: item.dayOfMonth,
       paidDates: item.paidDates || [],
       direction: item.direction === 'in' ? 'in' as const : 'out' as const,
+      ...fixedStateOf(plan, 'recurring', refId(item)),
     })),
     intervals: (plan.intervals || []).map((item) => ({
       id: refId(item),
@@ -687,6 +708,7 @@ function markedLiquidity(
       startDate: item.startDate,
       paidDates: item.paidDates || [],
       direction: item.direction === 'in' ? 'in' as const : 'out' as const,
+      ...fixedStateOf(plan, 'interval', refId(item)),
     })),
     plannedExpenses: (plan.plannedExpenses || []).map((item) => ({
       id: refId(item),
@@ -1285,6 +1307,7 @@ async function outsideMoves(userId: string, accountId: string, from: string, tod
 export async function forecastForPlan(
   plan: {
     _id?: unknown;
+    fixedState?: FixedStateRow[] | null;
     openingBalance: number;
     kind?: string;
     field?: string;
@@ -1387,6 +1410,7 @@ export async function forecastForPlan(
         dayOfMonth: item.dayOfMonth,
         paidDates: item.paidDates || [],
         direction: item.direction === 'in' ? 'in' as const : 'out' as const,
+        ...fixedStateOf(plan, 'recurring', refId(item)),
       })),
       intervals: (plan.intervals || []).map((item) => ({
         id: refId(item),
@@ -1396,6 +1420,7 @@ export async function forecastForPlan(
         startDate: item.startDate,
         paidDates: item.paidDates || [],
         direction: item.direction === 'in' ? 'in' as const : 'out' as const,
+        ...fixedStateOf(plan, 'interval', refId(item)),
       })),
       plannedExpenses: (plan.plannedExpenses || []).map((item): PlanEvent => {
         const automatic = item.automatic === true || /^entrenador$/i.test(item.name || '');

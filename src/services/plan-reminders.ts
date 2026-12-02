@@ -1,4 +1,4 @@
-import { addDays, forecastReached, todayKey } from '../domain/finance.js';
+import { addDays, fixedOff, forecastReached, todayKey } from '../domain/finance.js';
 import { Notification } from '../models/Notification.js';
 import { Plan } from '../models/Plan.js';
 import { User } from '../models/User.js';
@@ -18,6 +18,12 @@ async function finishedPlanIds(userId: string): Promise<Set<string>> {
 
 async function clearFinishedDues(userId: string, planId: string): Promise<void> {
   await Notification.deleteMany({ userId, quoteKey: { $regex: `^plan-due:${planId}:` } });
+}
+
+/** Estado efectivo de un fijo guardado en el plan (omitidos y cancelación), con sus pagos para no ocultar lo pagado. */
+function stateOf(plan: { fixedState?: { kind: string; itemId: unknown; skippedDates?: string[]; cancelledFrom?: string | null }[] | null }, kind: 'recurring' | 'interval', item: { _id?: unknown; paidDates?: string[] }) {
+  const row = (plan.fixedState || []).find((entry) => entry.kind === kind && String(entry.itemId) === String(item._id));
+  return { paidDates: item.paidDates || [], skippedDates: row?.skippedDates || [], endsOn: row?.cancelledFrom || null };
 }
 
 function daysBetween(from: string, to: string): number {
@@ -161,6 +167,8 @@ async function runReminders(userId: string): Promise<void> {
       const dueDay = Math.min(Math.max(1, item.dayOfMonth), dim);
       const date = `${today.slice(0, 7)}-${String(dueDay).padStart(2, '0')}`;
       if (date < start || date > today || !inWindow(date, today)) continue;
+      // MACROFASE 03 (2.2): un fijo omitido ese día o cancelado no pide confirmación (misma regla que la previsión).
+      if (fixedOff(stateOf(plan, 'recurring', item), date)) continue;
       const confirmed = (plan.settled || []).some((row) => row.key === `recurring:${item._id}:${date}` && row.done);
       if (confirmed) happened(`plan-auto:${plan._id}:recurring:${item._id}:${date}`, item.direction === 'in', item.amount, item.name);
       else dues.push({
@@ -177,6 +185,7 @@ async function runReminders(userId: string): Promise<void> {
         const date = addDays(today, -back);
         if (date < start || date < anchor) continue;
         if (daysBetween(anchor, date) % every !== 0) continue;
+        if (fixedOff(stateOf(plan, 'interval', item), date)) break;
         const confirmed = (plan.settled || []).some((row) => row.key === `interval:${item._id}:${date}` && row.done);
         if (confirmed) happened(`plan-auto:${plan._id}:interval:${item._id}:${date}`, item.direction === 'in', item.amount, item.name);
         else dues.push({

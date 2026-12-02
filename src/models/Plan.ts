@@ -147,6 +147,25 @@ const PlanSchema = new mongoose.Schema(
       default: [],
     },
     linkedAccountIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'PatAccount' }],
+    // MACROFASE 03 (2.2): estado efectivo de cada fijo, en el propio plan para que todos lo lean igual (previsión,
+    // recordatorios, calendario, Finanzas). Va fuera de `recurring`/`intervals`: editar el plan no lo borra.
+    fixedState: {
+      type: [
+        new mongoose.Schema(
+          {
+            kind: { type: String, enum: ['recurring', 'interval'], required: true },
+            itemId: { type: mongoose.Schema.Types.ObjectId, required: true },
+            category: { type: String, default: '', maxlength: 80 },
+            subscription: { type: Boolean, default: false },
+            accountId: { type: mongoose.Schema.Types.ObjectId, ref: 'PatAccount', default: null },
+            skippedDates: { type: [String], default: [] },
+            cancelledFrom: { type: String, default: '' },
+          },
+          { _id: false },
+        ),
+      ],
+      default: [],
+    },
     cashMoves: {
       type: [
         new mongoose.Schema(

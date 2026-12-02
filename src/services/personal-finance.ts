@@ -7,12 +7,11 @@ import mongoose from 'mongoose';
 import { Account } from '../models/Account.js';
 import { Budget } from '../models/Budget.js';
 import { Category } from '../models/Category.js';
-import { FixedMeta } from '../models/FixedMeta.js';
 import { Movement } from '../models/Movement.js';
 import { Plan } from '../models/Plan.js';
 import { HttpError } from '../http.js';
 import { roundMoney, toEur } from '../domain/finance.js';
-import { classifyMovement } from '../domain/flows.js';
+import { classify } from '../domain/flows.js';
 import type { ContractMeta } from '../domain/contracts.js';
 import {
   budgetStatus,
@@ -71,7 +70,7 @@ export async function categoriesOf(userId: string): Promise<(CategoryNode & { cu
 
 type MoveDoc = {
   _id: unknown; type: string; date: string; amount: number; currency: string; eurPerUnit?: number | null; accountId: unknown;
-  counterAccountId?: unknown; category?: string; description?: string; period?: { kind: string; from: string; to: string } | null;
+  counterAccountId?: unknown; category?: string; description?: string; period?: { kind: string; from: string; to: string } | null; flowKind?: string | null;
 };
 
 /** Movimientos de un tramo de fechas ya clasificados (definición única de `flows.ts`). */
@@ -79,7 +78,7 @@ export async function loadPfMoves(userId: string, from: string, to: string): Pro
   const [accounts, docs] = await Promise.all([
     Account.find({ userId }).select('kind tracking').lean(),
     Movement.find({ userId, date: { $gte: from, $lte: to } })
-      .select('type date amount currency eurPerUnit accountId counterAccountId category description period')
+      .select('type date amount currency eurPerUnit accountId counterAccountId category description period flowKind')
       .lean(),
   ]);
   const invest = new Map(accounts.map((account) => [String(account._id), isInvestmentAccount(account)]));
@@ -88,7 +87,8 @@ export async function loadPfMoves(userId: string, from: string, to: string): Pro
     const counter = doc.counterAccountId ? String(doc.counterAccountId) : null;
     const investAccount = invest.get(account) === true;
     const counterInvest = counter ? invest.get(counter) === true : null;
-    const cls = classifyMovement({ type: doc.type, category: doc.category, investAccount, counterInvest });
+    const verdict = classify({ type: doc.type, category: doc.category, investAccount, counterInvest, flowKind: doc.flowKind });
+    const cls = verdict.cls;
     const converted = toEur(doc.amount, doc.currency, doc.currency === 'EUR' ? null : doc.eurPerUnit ?? null);
     let investDirection: 1 | -1 | 0 = 0;
     if (cls === 'investment') {
@@ -107,6 +107,8 @@ export async function loadPfMoves(userId: string, from: string, to: string): Pro
       investDirection,
       period: doc.period?.kind ? { kind: doc.period.kind, from: doc.period.from, to: doc.period.to } : null,
       description: doc.description || '',
+      kind: verdict.kind,
+      review: verdict.review,
     };
   });
 }
@@ -138,6 +140,11 @@ export async function financeOverview(userId: string, month: string | null) {
       .filter((move) => move.period && move.date >= summary.from && move.date <= summary.to && move.cls === 'expense')
       .map((move) => ({ id: move.id, category: move.category, description: move.description, eur: move.eur, date: move.date, period: move.period })),
     coverage: { complete: summary.unknown === 0, missing: summary.unknown ? [`${summary.unknown} movimientos sin cambio a euros`] : [] },
+    // MACROFASE 03 (2.1): clasificados solo por su categoría (convención antigua): se enseñan para confirmarlos.
+    review: moves
+      .filter((move) => move.review && move.date >= summary.from && move.date <= summary.to)
+      .slice(0, 30)
+      .map((move) => ({ id: move.id, date: move.date, type: move.type, category: move.category, description: move.description, eur: move.eur, kind: move.kind })),
   };
 }
 
@@ -244,12 +251,16 @@ type PlanDoc = {
 };
 
 async function fixedSource(userId: string) {
-  const [plans, metas, accounts] = await Promise.all([
-    Plan.find({ userId, kind: { $ne: 'gastos' } }).select('name kind startDate linkedAccountIds settled recurring intervals plannedExpenses incomes').lean(),
-    FixedMeta.find({ userId }).lean(),
+  const [plans, accounts] = await Promise.all([
+    Plan.find({ userId, kind: { $ne: 'gastos' } }).select('name kind startDate linkedAccountIds settled recurring intervals plannedExpenses incomes fixedState monthlySavings savingsDay savingsPaid savingsSkipped targetAmount targetDate goalType status').lean(),
     Account.find({ userId }).select('name').lean(),
   ]);
-  const meta = new Map(metas.map((row) => [`${String(row.planId)}:${row.kind}:${String(row.itemId)}`, row]));
+  // MACROFASE 03 (2.2): el estado efectivo de cada fijo vive en el propio plan (`fixedState`), el mismo que leen la
+  // previsión y los recordatorios.
+  const meta = new Map<string, { category?: string; subscription?: boolean; accountId?: unknown; skippedDates?: string[]; cancelledFrom?: string }>();
+  for (const plan of plans as unknown as (PlanDoc & { fixedState?: { kind: string; itemId: unknown; category?: string; subscription?: boolean; accountId?: unknown; skippedDates?: string[]; cancelledFrom?: string }[] })[]) {
+    for (const row of plan.fixedState || []) meta.set(`${String(plan._id)}:${row.kind}:${String(row.itemId)}`, row);
+  }
   const accountName = new Map(accounts.map((row) => [String(row._id), row.name]));
   const items: { plan: PlanDoc; item: FixedItem; category: string; subscription: boolean; accountId: string | null; settled: Set<string> }[] = [];
   for (const plan of plans as unknown as PlanDoc[]) {
@@ -394,32 +405,35 @@ export async function fixedStateOnce(
   idem: IdempotencyRequest | null,
 ): Promise<Outcome<{ ok: true }>> {
   const today = await userToday(userId);
-  await requireIndexes(FixedMeta, ['userId_1_planId_1_kind_1_itemId_1']);
   return idempotentTransaction(userId, idem, 200, async (session) => {
-    const plan = await Plan.findOne({ _id: input.planId, userId, kind: { $ne: 'gastos' } }).select(input.kind === 'recurring' ? 'recurring' : 'intervals').session(session).lean();
-    const list = (input.kind === 'recurring' ? (plan as PlanDoc | null)?.recurring : (plan as PlanDoc | null)?.intervals) || [];
+    const plan = await Plan.findOne({ _id: input.planId, userId, kind: { $ne: 'gastos' } }).session(session);
+    const list = (input.kind === 'recurring' ? plan?.recurring : plan?.intervals) || [];
     if (!plan || !list.some((row) => String(row._id) === input.itemId)) throw new HttpError(404, 'Ese fijo no está en el plan.');
     if (input.accountId) {
       const own = await Account.exists({ _id: input.accountId, userId }).session(session);
       if (!own) throw new HttpError(400, 'Esa cuenta no existe.');
     }
-    const filter = { userId, planId: new mongoose.Types.ObjectId(input.planId), kind: input.kind, itemId: new mongoose.Types.ObjectId(input.itemId) };
-    const update: Record<string, unknown> = {};
+    let row = plan.fixedState.find((entry) => entry.kind === input.kind && String(entry.itemId) === input.itemId);
+    if (!row) {
+      plan.fixedState.push({ kind: input.kind, itemId: new mongoose.Types.ObjectId(input.itemId) });
+      row = plan.fixedState[plan.fixedState.length - 1];
+    }
     if (input.action === 'skip' || input.action === 'unskip') {
       if (!input.date) throw new HttpError(400, 'Falta la fecha.');
-      update[input.action === 'skip' ? '$addToSet' : '$pull'] = { skippedDates: input.date };
+      const dates = new Set(row.skippedDates || []);
+      if (input.action === 'skip') dates.add(input.date);
+      else dates.delete(input.date);
+      row.skippedDates = [...dates].sort();
     } else if (input.action === 'cancel') {
-      update.$set = { cancelledFrom: input.date || today };
+      row.cancelledFrom = input.date || today;
     } else if (input.action === 'reactivate') {
-      update.$set = { cancelledFrom: '' };
+      row.cancelledFrom = '';
     } else {
-      const set: Record<string, unknown> = {};
-      if (input.category !== undefined) set.category = input.category.trim();
-      if (input.subscription !== undefined) set.subscription = input.subscription;
-      if (input.accountId !== undefined) set.accountId = input.accountId ? new mongoose.Types.ObjectId(input.accountId) : null;
-      update.$set = set;
+      if (input.category !== undefined) row.category = input.category.trim();
+      if (input.subscription !== undefined) row.subscription = input.subscription;
+      if (input.accountId !== undefined) row.accountId = input.accountId ? new mongoose.Types.ObjectId(input.accountId) : null;
     }
-    await FixedMeta.updateOne(filter, update, { upsert: true, session });
+    await plan.save({ session });
     return { ok: true as const };
   });
 }

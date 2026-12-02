@@ -31,6 +31,8 @@ const MovementSchema = new mongoose.Schema(
     effects: { type: mongoose.Schema.Types.Mixed, default: null },
     // 5.B.6: retención de un dividendo (informativa, misma moneda). `amount` sigue siendo lo cobrado (neto).
     withholding: { type: Number, required: false },
+    // MACROFASE 03 (2.1): significado financiero elegido por el usuario (ver domain/flows.ts). Sin él, se deduce.
+    flowKind: { type: String, required: false },
     // 5.H.2: periodo que resume un ingreso o gasto agrupado. Solo informativo: la fecha contable es `date`.
     // Campo aditivo: los movimientos que no lo tienen siguen igual.
     period: {

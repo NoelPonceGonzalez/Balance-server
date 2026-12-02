@@ -1,6 +1,9 @@
 import mongoose from 'mongoose';
 import { Movement } from '../models/Movement.js';
 import { roundMoney } from '../domain/finance.js';
+import { flowKindAllowed } from '../domain/flows.js';
+import { HttpError } from '../http.js';
+import { idempotentTransaction, type IdempotencyRequest, type Outcome } from './idempotency.js';
 
 /**
  * 5.H.5 — Avisos de solape para la entrada rápida. Solo lee: nunca borra, cambia ni bloquea movimientos.
@@ -82,4 +85,19 @@ export async function findOverlaps(userId: string, query: OverlapQuery): Promise
       items: singles.slice(0, 5).map((doc) => rowOf(doc as Record<string, unknown>)),
     },
   };
+}
+
+/**
+ * MACROFASE 03 (2.1): cambia solo `flowKind` (clasificación para el análisis). No toca importes, saldos ni efectos:
+ * no pasa por el libro. Con clave de idempotencia y comprobación de propiedad.
+ */
+export async function setFlowKindOnce(userId: string, id: string, flowKind: string | null, idem: IdempotencyRequest | null): Promise<Outcome<{ id: string; flowKind: string | null }>> {
+  return idempotentTransaction(userId, idem, 200, async (session) => {
+    const movement = await Movement.findOne({ _id: id, userId }).session(session);
+    if (!movement) throw new HttpError(404, 'Ese movimiento no existe.');
+    if (!flowKindAllowed(movement.type, flowKind)) throw new HttpError(400, 'Ese significado no encaja con el tipo de movimiento.', 'invalid_flow_kind');
+    movement.set('flowKind', flowKind ?? undefined);
+    await movement.save({ session });
+    return { id, flowKind };
+  });
 }
