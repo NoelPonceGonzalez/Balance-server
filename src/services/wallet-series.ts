@@ -92,7 +92,8 @@ async function build(userId: string, accountId: string, group: string, holdingId
   const today = todayKey('Europe/Madrid');
   if (group === 'extras') {
     const extras = await Extra.find({ userId }).sort({ createdAt: 1 }).lean();
-    const lines: Track[] = extras.flatMap((item) => {
+    // B032: «No entra en el total» tampoco suma en la serie del total de Extras (se calcula, no se guarda: D095).
+    const lines: Track[] = extras.filter((item) => item.counts !== false).flatMap((item) => {
       const raw = item as { boughtOn?: string; createdAt?: Date; valueEur?: number; costEur?: number | null };
       const day = (raw.boughtOn || (raw.createdAt ? new Date(raw.createdAt).toISOString() : '')).slice(0, 10);
       const value = typeof raw.valueEur === 'number' ? raw.valueEur : 0;

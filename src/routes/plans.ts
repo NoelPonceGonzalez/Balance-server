@@ -9,7 +9,8 @@ import { authenticateToken, requireGate, type AuthRequest } from '../middleware/
 import { asyncRoute, HttpError } from '../http.js';
 import { asDay, asId, asMoney, asOptionalMoney, asPicture, asReceipt, asText } from '../validate.js';
 import { todayKey } from '../domain/finance.js';
-import { forecastForPlan, forecastPlanList, insertMovement, recordSnapshot, releasePlanCash, removeMovementInSession } from '../services/ledger.js';
+import { forecastForPlan, forecastPlanList, insertMovement, recordSnapshot, releasePlanCash, removeMovementInSession, updateMovementInSession } from '../services/ledger.js';
+import { Movement } from '../models/Movement.js';
 import { idempotentTransaction } from '../services/idempotency.js';
 import type mongoose from 'mongoose';
 import { listDueFixed, remindDuePayments } from '../services/plan-reminders.js';
@@ -739,20 +740,55 @@ router.patch(
   '/:id/gasto/:expenseId',
   asyncRoute(async (req, res) => {
     const userId = owner(req as AuthRequest);
-    const plan = await loadTrip(userId, String(req.params.id));
-    assertOpen(plan);
+    const planId = String(req.params.id);
+    const expenseId = String(req.params.expenseId || '');
     const body = (req.body || {}) as Record<string, unknown>;
-    const row = plan.tripExpenses.find((item) => String(item._id) === String(req.params.expenseId || ''));
-    if (!row) throw new HttpError(404, 'Ese gasto no está.');
-    row.name = asText(body.name, 'El gasto', 80);
-    row.amount = asMoney(body.amount, 'El importe');
-    row.set('paidBy', memberId(plan, body.paidBy, 'Quién lo ha pagado'));
-    row.paidByName = plan.members.find((item) => String(item.userId) === String(row.paidBy))?.name || row.paidByName || '';
-    row.set('category', expenseKind(body.category));
-    row.set('counts', countsInBudget(body.counts));
-    row.set('splitAmong', expenseAmong(plan, body.splitAmong));
-    await plan.save();
-    res.json({ ok: true });
+    // B032 (cierre de etapa 03): si el gasto ya restó dinero de un banco, el gasto, su movimiento y el saldo de quien
+    // pagó cambian juntos (una transacción, con clave). El reparto entre participantes sale de los gastos, así que se
+    // recalcula solo. Solo se edita con el reparto abierto: lo liquidado (pagos confirmados) no se toca.
+    const outcome = await idempotentTransaction(userId, idempotencyOf(req, `PATCH /api/plans/${planId}/gasto/${expenseId}`, body), 200, async (session) => {
+      const plan = await loadTrip(userId, planId, session);
+      assertOpen(plan);
+      const row = plan.tripExpenses.find((item) => String(item._id) === expenseId);
+      if (!row) throw new HttpError(404, 'Ese gasto no está.');
+      const name = asText(body.name, 'El gasto', 80);
+      const amount = asMoney(body.amount, 'El importe');
+      const paidBy = memberId(plan, body.paidBy, 'Quién lo ha pagado');
+      const charged = row.get('charge') === 'done' && Boolean(row.get('chargeMovementId'));
+      const moneyChanges = Math.abs(amount - row.amount) >= 0.005 || name !== row.name;
+      if (charged && paidBy !== String(row.paidBy)) {
+        throw new HttpError(400, 'Este tique ya se restó del banco de quien lo pagó. Para cambiar quién lo pagó, quítalo y vuelve a apuntarlo.', 'charged_payer_locked');
+      }
+      if (charged && moneyChanges && String(row.paidBy) !== userId) {
+        throw new HttpError(403, 'Este tique ya se restó del banco de quien lo pagó: solo esa persona puede cambiar el importe o el nombre.', 'charged_owner_only');
+      }
+      if (charged && moneyChanges) {
+        const movementId = String(row.get('chargeMovementId'));
+        const move = await Movement.findOne({ _id: movementId, userId }).session(session);
+        if (!move) throw new HttpError(409, 'El movimiento de este tique ya no está en tu banco. Quita el gasto y vuelve a apuntarlo.', 'charge_missing');
+        await updateMovementInSession(session, userId, movementId, {
+          type: 'expense',
+          date: move.date,
+          amount,
+          currency: move.currency,
+          category: move.category || '',
+          description: name,
+          accountId: String(move.accountId),
+          applyToBalances: move.applyToBalances !== false,
+        });
+      }
+      row.name = name;
+      row.amount = amount;
+      row.set('paidBy', paidBy);
+      row.paidByName = plan.members.find((item) => String(item.userId) === paidBy)?.name || row.paidByName || '';
+      row.set('category', expenseKind(body.category));
+      row.set('counts', countsInBudget(body.counts));
+      row.set('splitAmong', expenseAmong(plan, body.splitAmong));
+      await plan.save({ session });
+      return { ok: true as const, charged: charged && moneyChanges };
+    });
+    if (!outcome.replayed && outcome.body.charged) await recordSnapshot(userId);
+    sendOutcome(res, { ...outcome, body: { ok: true } });
   }),
 );
 

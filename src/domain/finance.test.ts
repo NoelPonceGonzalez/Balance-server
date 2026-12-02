@@ -124,6 +124,18 @@ describe('patrimonio', () => {
     );
   });
 
+  it('B032: un extra que «no entra en el total» no suma patrimonio, reparto ni ganancia (sigue guardado)', () => {
+    const items = [
+      { id: '1', place: 'objeto', name: 'Reloj', valueEur: 150, costEur: 100 },
+      { id: '2', place: 'objeto', name: 'Coche viejo', valueEur: 2000, costEur: 5000, counts: false },
+    ];
+    const summary = summarizeExtras(items);
+    assert.equal(summary.total, 150);
+    assert.equal(summary.allocation?.eur, 150);
+    assert.deepEqual(summary.pnl.map((item) => [item.label, item.eur]), [['Reloj', 50]]);
+    assert.equal(items.length, 2);
+  });
+
   it('suma las inversiones extra y solo calcula la ganancia si hay coste', () => {
     const summary = summarizeExtras([
       { id: '1', place: 'cs2', name: 'Skins', valueEur: 400, costEur: 250 },

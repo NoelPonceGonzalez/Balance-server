@@ -1402,6 +1402,8 @@ export interface ExtraSnap {
   valueEur: number;
   costEur: number | null;
   track?: boolean;
+  /** «No entra en el total» (B032): se guarda y se enseña, pero no suma patrimonio ni rentabilidad. */
+  counts?: boolean;
 }
 
 export function summarizeExtras(items: ExtraSnap[]): {
@@ -1409,11 +1411,12 @@ export function summarizeExtras(items: ExtraSnap[]): {
   allocation: AllocationSlice | null;
   pnl: { key: string; label: string; eur: number | null; accountName: string; platform: string; place: string }[];
 } {
-  const total = roundMoney(items.reduce((sum, item) => sum + (Number.isFinite(item.valueEur) ? item.valueEur : 0), 0));
+  const counted = items.filter((item) => item.counts !== false);
+  const total = roundMoney(counted.reduce((sum, item) => sum + (Number.isFinite(item.valueEur) ? item.valueEur : 0), 0));
   return {
     total,
     allocation: total > 0 ? { key: 'extra', label: 'Extra', eur: total } : null,
-    pnl: items.map((item) => ({
+    pnl: counted.map((item) => ({
       key: `extra:${item.id}`,
       label: item.name,
       eur: item.track === false || item.costEur == null || !Number.isFinite(item.costEur) ? null : roundMoney(item.valueEur - item.costEur),

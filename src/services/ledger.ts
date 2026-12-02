@@ -318,42 +318,45 @@ async function assertNoNewArchived(session: Session, userId: string, current: { 
 }
 
 export async function updateMovementOnce(userId: string, id: string, input: MovementInput, idem: IdempotencyRequest | null): Promise<Outcome<SavedMovement>> {
-  const saved = await idempotentTransaction(userId, idem, 200, async (session): Promise<SavedMovement> => {
-    const current = await Movement.findOne({ _id: id, userId }).session(session);
-    if (!current) throw new HttpError(404, 'Ese movimiento no existe.');
-    assertLimitMoveEdit(current, input);
-    await assertNoNewArchived(session, userId, current, input);
-    const books = await loadBooks(userId, session, true);
-    const reverted = revertEffects(books, readEffects(current.effects));
-    if ('error' in reverted) throw new HttpError(400, reverted.error);
-    assertCurrency(reverted, input);
-    const applied = applyMovementToBooks(reverted, draftOf(input));
-    if ('error' in applied) throw new HttpError(400, applied.error);
-    await persistBooks(userId, books, applied.books, session);
-    current.set({
-      ...input,
-      currency: input.currency.toUpperCase(),
-      fingerprint: movementFingerprint({
-        accountId: input.accountId,
-        type: input.type,
-        date: input.date,
-        amount: input.amount,
-        currency: input.currency,
-        description: input.description || '',
-      }),
-      effects: applied.effects,
-    });
-    await current.save({ session });
-    if (current.receiptId) {
-      await Receipt.updateOne(
-        { _id: current.receiptId, userId, 'lines.movementId': id },
-        { $set: { 'lines.$.amount': input.amount, 'lines.$.name': (input.description || '').slice(0, 80) || 'Gasto' } },
-      ).session(session);
-    }
-    return { id, warning: applied.effects.warning || null };
-  });
+  const saved = await idempotentTransaction(userId, idem, 200, (session) => updateMovementInSession(session, userId, id, input));
   await recordSnapshot(userId);
   return saved;
+}
+
+/** Editar un movimiento dentro de la transacción del llamante (revertir + aplicar, con las mismas reglas). */
+export async function updateMovementInSession(session: Session, userId: string, id: string, input: MovementInput): Promise<SavedMovement> {
+  const current = await Movement.findOne({ _id: id, userId }).session(session);
+  if (!current) throw new HttpError(404, 'Ese movimiento no existe.');
+  assertLimitMoveEdit(current, input);
+  await assertNoNewArchived(session, userId, current, input);
+  const books = await loadBooks(userId, session, true);
+  const reverted = revertEffects(books, readEffects(current.effects));
+  if ('error' in reverted) throw new HttpError(400, reverted.error);
+  assertCurrency(reverted, input);
+  const applied = applyMovementToBooks(reverted, draftOf(input));
+  if ('error' in applied) throw new HttpError(400, applied.error);
+  await persistBooks(userId, books, applied.books, session);
+  current.set({
+    ...input,
+    currency: input.currency.toUpperCase(),
+    fingerprint: movementFingerprint({
+      accountId: input.accountId,
+      type: input.type,
+      date: input.date,
+      amount: input.amount,
+      currency: input.currency,
+      description: input.description || '',
+    }),
+    effects: applied.effects,
+  });
+  await current.save({ session });
+  if (current.receiptId) {
+    await Receipt.updateOne(
+      { _id: current.receiptId, userId, 'lines.movementId': id },
+      { $set: { 'lines.$.amount': input.amount, 'lines.$.name': (input.description || '').slice(0, 80) || 'Gasto' } },
+    ).session(session);
+  }
+  return { id, warning: applied.effects.warning || null };
 }
 
 /**
@@ -801,6 +804,9 @@ export async function getDashboard(userId: string, period: string) {
       name: item.name,
       valueEur: item.valueEur,
       costEur: item.costEur ?? null,
+      // Desde D093 se guardan; los extras anteriores no los tienen (= sigue y cuenta, como siempre).
+      track: item.track,
+      counts: item.counts,
     })),
   );
   pnl.push(...extraSummary.pnl);

@@ -19,6 +19,7 @@ const { Plan } = await import('../models/Plan.js');
 const { Extra } = await import('../models/Extra.js');
 const { Notification } = await import('../models/Notification.js');
 const { signToken } = await import('../middleware/auth.js');
+const { splitTrip } = await import('../domain/split.js');
 
 let server: Server;
 let base = '';
@@ -179,6 +180,70 @@ describe('RF7: finanzas compartidas', () => {
     assert.equal(await cashOf(a.bank), 100);
     assert.equal(await movesOf(a.userId), 0);
     assert.equal((await expensesOf(planId)).length, 0);
+  });
+
+  it('B032: editar el importe de un tique cargado cambia el gasto, su movimiento y el saldo de quien pagó, juntos', async () => {
+    const a = await person('Ana');
+    const b = await person('Bea');
+    const planId = await trip(a, b);
+    await send(a.token, 'POST', `/api/plans/${planId}/gasto`, { name: 'Cena', amount: 40, paidBy: a.userId, receipt: photo('e1'), accountId: a.bank }, 'cena-e');
+    const expenseId = String((await expensesOf(planId))[0]._id);
+    const path = `/api/plans/${planId}/gasto/${expenseId}`;
+    const edit = { name: 'Cena con postre', amount: 55, paidBy: a.userId, splitAmong: [] };
+    const reply = await send(a.token, 'PATCH', path, edit, 'editar-1');
+    assert.equal(reply.status, 200, JSON.stringify(reply.body));
+    assert.equal(await cashOf(a.bank), 45, '100 − 55: el banco refleja el importe nuevo, no el viejo');
+    const moves = await Movement.find({ userId: a.userId }).lean();
+    assert.equal(moves.length, 1);
+    assert.equal(moves[0].amount, 55);
+    assert.equal(moves[0].description, 'Cena con postre');
+    const row = (await expensesOf(planId))[0] as { amount: number; name: string };
+    assert.equal(row.amount, 55);
+    // El reparto sale de los gastos: Bea debe la mitad del importe nuevo.
+    const plan = (await Plan.findById(planId).lean())!;
+    const split = splitTrip(
+      plan.members.map((m) => ({ id: String(m.userId), name: m.name, color: m.color, contributed: m.contributed || 0 })),
+      plan.tripExpenses.map((e) => ({ paidBy: String(e.paidBy), amount: e.amount, splitAmong: (e.splitAmong || []).map(String) })),
+    );
+    assert.equal(split.people.find((p) => p.id === b.userId)?.net, -27.5, 'la deuda de Bea es la mitad de 55');
+    const replay = await send(a.token, 'PATCH', path, edit, 'editar-1');
+    assert.equal(replay.replayed, true);
+    assert.equal(await cashOf(a.bank), 45, 'repetir no vuelve a restar');
+  });
+
+  it('B032: lo que no se puede hacer con seguridad se rechaza y no cambia nada', async () => {
+    const a = await person('Ana');
+    const b = await person('Bea');
+    const planId = await trip(a, b);
+    await send(a.token, 'POST', `/api/plans/${planId}/gasto`, { name: 'Taxi', amount: 20, paidBy: a.userId, receipt: photo('e2'), accountId: a.bank }, 'taxi-e');
+    const expenseId = String((await expensesOf(planId))[0]._id);
+    const path = `/api/plans/${planId}/gasto/${expenseId}`;
+    const otherPays = await send(a.token, 'PATCH', path, { name: 'Taxi', amount: 20, paidBy: b.userId }, 'cambia-pagador');
+    assert.equal(otherPays.status, 400);
+    assert.equal(otherPays.body.code, 'charged_payer_locked');
+    const notMine = await send(b.token, 'PATCH', path, { name: 'Taxi', amount: 5, paidBy: a.userId }, 'b-cambia-importe');
+    assert.equal(notMine.status, 403);
+    assert.equal(notMine.body.code, 'charged_owner_only');
+    assert.equal((await send(b.token, 'PATCH', path, { name: 'Taxi', amount: 20, paidBy: a.userId, splitAmong: [b.userId] }, 'b-reparte')).status, 200, 'sí puede cambiar el reparto sin tocar el dinero');
+    await Movement.deleteMany({ userId: a.userId });
+    const missing = await send(a.token, 'PATCH', path, { name: 'Taxi', amount: 25, paidBy: a.userId }, 'sin-movimiento');
+    assert.equal(missing.status, 409);
+    assert.equal(missing.body.code, 'charge_missing');
+    assert.equal(((await expensesOf(planId))[0] as { amount: number }).amount, 20, 'el gasto no cambió');
+    await Plan.updateOne({ _id: planId }, { $set: { tripStatus: 'settling' } });
+    assert.equal((await send(a.token, 'PATCH', path, { name: 'Taxi', amount: 30, paidBy: a.userId }, 'cerrado')).status, 400, 'liquidado o en liquidación: no se toca');
+  });
+
+  it('B032: si el movimiento no se puede editar, el gasto tampoco cambia (rollback)', async () => {
+    const a = await person('Ana');
+    const planId = await trip(a);
+    await send(a.token, 'POST', `/api/plans/${planId}/gasto`, { name: 'Museo', amount: 15, paidBy: a.userId, receipt: photo('e3'), accountId: a.bank }, 'museo-e');
+    const expenseId = String((await expensesOf(planId))[0]._id);
+    await Account.updateOne({ _id: a.bank }, { $set: { currency: 'USD' } });
+    const reply = await send(a.token, 'PATCH', `/api/plans/${planId}/gasto/${expenseId}`, { name: 'Museo', amount: 18, paidBy: a.userId }, 'museo-usd');
+    assert.equal(reply.status, 400);
+    assert.equal(((await expensesOf(planId))[0] as { amount: number }).amount, 15);
+    assert.equal((await Movement.findOne({ userId: a.userId }).lean())!.amount, 15);
   });
 
   it('un reparto cerrado no acepta gastos ni cargos', async () => {
