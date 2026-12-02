@@ -12,6 +12,9 @@ import { TrackedListing } from '../models/TrackedListing.js';
 import { User } from '../models/User.js';
 import { Wallet } from '../models/Wallet.js';
 import { WealthItem } from '../models/WealthItem.js';
+import { Budget } from '../models/Budget.js';
+import { Category } from '../models/Category.js';
+import { FixedMeta } from '../models/FixedMeta.js';
 
 export async function deleteUserData(userId: string): Promise<void> {
   const mine = { userId };
@@ -29,6 +32,9 @@ export async function deleteUserData(userId: string): Promise<void> {
     TrackedListing.deleteMany(mine),
     CsfloatKey.deleteMany(mine),
     WealthItem.deleteMany(mine),
+    Budget.deleteMany(mine),
+    Category.deleteMany(mine),
+    FixedMeta.deleteMany(mine),
   ]);
   await User.deleteOne({ _id: userId });
 }
