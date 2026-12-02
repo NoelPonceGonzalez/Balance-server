@@ -15,6 +15,7 @@
 import mongoose from 'mongoose';
 import { config } from '../config/env.js';
 import { connectDB, isDbConnected } from '../config/database.js';
+import { PRODUCTION_DATABASE } from '../config/db-guard.js';
 import { User } from '../models/User.js';
 import { precheckIndexes, reconcileUser, type ReconciliationReport } from '../services/reconciliation.js';
 
@@ -30,6 +31,12 @@ await connectDB();
 await new Promise((resolve) => setTimeout(resolve, 1000));
 if (!isDbConnected()) {
   console.error('No hay conexión con MongoDB.');
+  process.exit(1);
+}
+// Además de la guarda de la configuración: la base de producción solo se lee si el propietario lo pide expresamente.
+if (mongoose.connection.name === PRODUCTION_DATABASE && !args.includes('--leer-produccion')) {
+  console.error(`Esta es la base de producción (${PRODUCTION_DATABASE}). Este ensayo solo la lee si lo pides con --leer-produccion.`);
+  await mongoose.disconnect();
   process.exit(1);
 }
 

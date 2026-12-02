@@ -14,9 +14,18 @@ import { roundMoney, roundQty } from '../domain/finance.js';
 import { QUANTITY_TOLERANCE, sameMoney } from '../domain/precision.js';
 
 export type Severity = 'error' | 'warning' | 'info';
+/**
+ * B028 / 3.I (cierre): `confirmed` = los datos se contradicen entre sí (se puede demostrar con lo guardado);
+ * `insufficient_history` = posición o saldo histórico sin información suficiente (apertura, altas anteriores a la traza,
+ * duplicados posibles): se informa, no se «arregla».
+ */
+export type Basis = 'confirmed' | 'insufficient_history';
+const HISTORY_CHECKS = new Set(['possible_duplicate_movements', 'same_receipt_photo', 'balance_not_explained_by_ledger', 'quantity_not_explained', 'negative_balance', 'movement_not_applied', 'legacy_filling_order']);
+
 export interface Finding {
   check: string;
   severity: Severity;
+  basis?: Basis;
   message: string;
   ids: string[];
   detail?: Record<string, unknown>;
@@ -153,7 +162,10 @@ export async function reconcileUser(userId: string): Promise<ReconciliationRepor
   for (const a of accounts) if (Number(a.balance) < -0.005 && !a.archived) add({ check: 'negative_balance', severity: 'info', message: 'Cuenta con saldo negativo.', ids: [id(a._id)], detail: { balance: a.balance, currency: a.currency } });
 
   const summary: Record<Severity, number> = { error: 0, warning: 0, info: 0 };
-  for (const f of findings) summary[f.severity] += 1;
+  for (const f of findings) {
+    summary[f.severity] += 1;
+    f.basis = HISTORY_CHECKS.has(f.check) ? 'insufficient_history' : 'confirmed';
+  }
   return {
     userId,
     generatedAt: new Date().toISOString(),
