@@ -24,9 +24,12 @@ import planningRoutes from './routes/planning.js';
 import importRoutes from './routes/imports.js';
 import aiRoutes from './routes/ai.js';
 import aiInvestRoutes from './routes/ai-invest.js';
+import aiAutoRoutes from './routes/ai-auto.js';
+import { invalidateOnWrite } from './ai/cache.js';
 import { startMarketLoop } from './services/market.js';
 import { startReminderLoop } from './services/plan-reminders.js';
 import { startSmartLoop } from './ai/smart/runtime.js';
+import { startAutomationLoop } from './ai/auto/runtime.js';
 import { startSkinportFeed } from './services/skinport-feed.js';
 
 const app = express();
@@ -61,6 +64,10 @@ app.use('/api', (_req, res, next) => {
   return res.status(503).json({ error: 'La base de datos no está conectada. Inténtalo de nuevo en unos segundos.' });
 });
 
+// MACROFASE 05: tras una escritura correcta de un usuario, su caché de resultados deterministas deja de valer
+// (va antes de todas las rutas para ver todas las escrituras; no cambia la respuesta).
+app.use('/api', invalidateOnWrite);
+
 app.use('/api/auth', authRoutes);
 app.use('/api/accounts', accountRoutes);
 app.use('/api/holdings', holdingRoutes);
@@ -79,6 +86,7 @@ app.use('/api/finance', financeRoutes);
 app.use('/api/planning', planningRoutes);
 app.use('/api/imports', importRoutes);
 app.use('/api/ai/invest', aiInvestRoutes);
+app.use('/api/ai/auto', aiAutoRoutes);
 app.use('/api/ai', aiRoutes);
 
 const clientDist = process.env.CLIENT_DIST?.trim();
@@ -107,6 +115,8 @@ const start = async () => {
   startReminderLoop();
   // MACROFASE 04: avisos inteligentes (solo quien los activa), en su propio bucle: no retrasa los tradicionales.
   startSmartLoop();
+  // MACROFASE 05: automatización (solo quien la activa), también en su propio bucle.
+  startAutomationLoop();
   startSkinportFeed();
   app.listen(config.port, '0.0.0.0', () => {
     console.log(`✅ Patrimonio API en http://0.0.0.0:${config.port}`);

@@ -7,7 +7,9 @@
 import { untrusted } from '../redact.js';
 import type { FinancialContext } from '../context/types.js';
 
-export const SMART_CATEGORIES = ['goals', 'budgets', 'liquidity', 'concentration', 'upcoming', 'income', 'savings'] as const;
+export const SMART_CATEGORIES = ['goals', 'budgets', 'liquidity', 'concentration', 'upcoming', 'income', 'savings', 'anomalies', 'recurring', 'summaries'] as const;
+/** MACROFASE 05: categorías que salen de la automatización (anomalías, recurrencias) y de los resúmenes periódicos. */
+export const EXTRA_CATEGORIES: SmartCategory[] = ['anomalies', 'recurring', 'summaries'];
 export type SmartCategory = (typeof SMART_CATEGORIES)[number];
 
 export interface SmartCandidate {

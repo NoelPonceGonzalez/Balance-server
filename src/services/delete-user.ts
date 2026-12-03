@@ -22,6 +22,8 @@ import { AiConversation } from '../models/AiConversation.js';
 import { AiUsage } from '../models/AiUsage.js';
 import { SmartEvent } from '../models/SmartEvent.js';
 import { InsightRecord, InvestorProfile } from '../models/AiInvest.js';
+import { AiSuggestion, AutomationState, ClassificationRule, ReportSnapshot } from '../models/AiAuto.js';
+import { invalidateUser } from '../ai/cache.js';
 
 export async function deleteUserData(userId: string): Promise<void> {
   const mine = { userId };
@@ -50,9 +52,14 @@ export async function deleteUserData(userId: string): Promise<void> {
     SmartEvent.deleteMany(mine),
     InvestorProfile.deleteMany(mine),
     InsightRecord.deleteMany(mine),
+    AiSuggestion.deleteMany(mine),
+    AutomationState.deleteMany(mine),
+    ClassificationRule.deleteMany(mine),
+    ReportSnapshot.deleteMany(mine),
     AiUsage.deleteMany(mine),
     AiReservation.deleteMany({ userId: String(userId) }),
     AiBudgetCounter.deleteMany({ key: { $regex: `^u:${String(userId).replace(/[^a-f0-9]/gi, '')}:` } }),
   ]);
   await User.deleteOne({ _id: userId });
+  invalidateUser(String(userId));
 }

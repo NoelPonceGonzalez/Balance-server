@@ -32,7 +32,8 @@ import { serverFinanceSource } from '../ai/context/source.js';
 import { AiConversation, CONVERSATION_MAX_MESSAGES } from '../models/AiConversation.js';
 import { SmartEvent } from '../models/SmartEvent.js';
 import { previewSmart } from '../ai/smart/engine.js';
-import { mongoSmartStore } from '../ai/smart/runtime.js';
+import { smartDeps } from '../ai/smart/runtime.js';
+import { AUTOMATION_KINDS } from '../ai/auto/engine.js';
 import { aiConfig, aiGateway, CONSENT_VERSION } from '../ai/runtime.js';
 import { MICRO } from '../ai/cost.js';
 
@@ -69,6 +70,18 @@ export async function settingsOf(userId: string) {
       enrich: doc?.smart?.enrich ?? false,
     },
     discovery: { granted: doc?.discovery?.granted ?? false, at: doc?.discovery?.at ?? null },
+    automation: {
+      enabled: doc?.automation?.enabled ?? false,
+      kinds: doc?.automation?.kinds ?? [...AUTOMATION_KINDS],
+      frequency: (doc?.automation?.frequency === 'daily' ? 'daily' : 'weekly') as 'daily' | 'weekly',
+      excludeCategories: doc?.automation?.excludeCategories ?? [],
+      excludeMerchants: doc?.automation?.excludeMerchants ?? [],
+    },
+    summaries: {
+      frequency: (doc?.summaries?.frequency ?? 'off') as 'off' | 'weekly' | 'monthly' | 'annual',
+      enrich: doc?.summaries?.enrich ?? false,
+      notify: doc?.summaries?.notify ?? true,
+    },
   };
 }
 
@@ -128,6 +141,33 @@ router.patch('/settings', rateLimit(30, 60_000, (req) => (req as AuthRequest).us
     if (typeof body.discovery !== 'boolean') throw new HttpError(400, 'El consentimiento de descubrimiento tiene que ser sí o no.');
     set['discovery.granted'] = body.discovery;
     set['discovery.at'] = new Date();
+  }
+  if (body.automation !== undefined) {
+    const auto = (body.automation || {}) as Record<string, unknown>;
+    if (auto.enabled !== undefined) set['automation.enabled'] = auto.enabled === true;
+    if (auto.kinds !== undefined) {
+      if (!Array.isArray(auto.kinds) || auto.kinds.some((item) => !(AUTOMATION_KINDS as readonly string[]).includes(String(item)))) throw new HttpError(400, 'Tipo de automatización no válido.');
+      set['automation.kinds'] = [...new Set(auto.kinds.map(String))];
+    }
+    if (auto.frequency !== undefined) {
+      if (auto.frequency !== 'daily' && auto.frequency !== 'weekly') throw new HttpError(400, 'Frecuencia no válida.');
+      set['automation.frequency'] = auto.frequency;
+    }
+    for (const key of ['excludeCategories', 'excludeMerchants'] as const) {
+      if (auto[key] === undefined) continue;
+      const list = auto[key];
+      if (!Array.isArray(list) || list.length > 50 || list.some((item) => typeof item !== 'string' || !item.trim() || item.length > 80)) throw new HttpError(400, 'Exclusiones no válidas (hasta 50, de 80 caracteres).');
+      set[`automation.${key}`] = [...new Set(list.map((item) => untrusted(String(item), 80)))];
+    }
+  }
+  if (body.summaries !== undefined) {
+    const summaries = (body.summaries || {}) as Record<string, unknown>;
+    if (summaries.frequency !== undefined) {
+      if (!['off', 'weekly', 'monthly', 'annual'].includes(String(summaries.frequency))) throw new HttpError(400, 'Frecuencia de resúmenes no válida.');
+      set['summaries.frequency'] = summaries.frequency;
+    }
+    if (summaries.enrich !== undefined) set['summaries.enrich'] = summaries.enrich === true;
+    if (summaries.notify !== undefined) set['summaries.notify'] = summaries.notify === true;
   }
   if (!Object.keys(set).length) throw new HttpError(400, 'No hay nada que cambiar.');
   await AiSettings.updateOne({ userId: new mongoose.Types.ObjectId(userId) }, { $set: set }, { upsert: true });
@@ -291,7 +331,7 @@ router.get('/smart', asyncRoute(async (req, res) => {
 }));
 
 router.get('/smart/preview', rateLimit(20, 60_000, perUser), asyncRoute(async (req, res) => {
-  res.json(await previewSmart(owner(req as AuthRequest), { store: mongoSmartStore, source: serverFinanceSource }));
+  res.json(await previewSmart(owner(req as AuthRequest), smartDeps()));
 }));
 
 export default router;

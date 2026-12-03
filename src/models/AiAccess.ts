@@ -33,13 +33,27 @@ const AiSettingsSchema = new mongoose.Schema(
     /** Avisos inteligentes: apagados hasta que el usuario los active. */
     smart: {
       enabled: { type: Boolean, default: false },
-      categories: { type: [String], default: ['goals', 'budgets', 'liquidity', 'concentration', 'upcoming', 'income', 'savings'] },
+      categories: { type: [String], default: ['goals', 'budgets', 'liquidity', 'concentration', 'upcoming', 'income', 'savings', 'anomalies', 'recurring', 'summaries'] },
       maxPerDay: { type: Number, default: 2, min: 0, max: 10 },
       quietFrom: { type: String, default: '22:00' },
       quietTo: { type: String, default: '08:00' },
       digest: { type: Boolean, default: false },
       cooldownHours: { type: Number, default: 72, min: 1, max: 720 },
       enrich: { type: Boolean, default: false },
+    },
+    /** MACROFASE 05: automatización financiera (detectar y sugerir; nunca escribir dinero). Apagada por defecto. */
+    automation: {
+      enabled: { type: Boolean, default: false },
+      kinds: { type: [String], default: ['recurring', 'anomalies', 'savings'] },
+      frequency: { type: String, enum: ['daily', 'weekly'], default: 'weekly' },
+      excludeCategories: { type: [String], default: [] },
+      excludeMerchants: { type: [String], default: [] },
+    },
+    /** MACROFASE 05: resúmenes periódicos. Apagados hasta que el usuario elija una frecuencia. */
+    summaries: {
+      frequency: { type: String, enum: ['off', 'weekly', 'monthly', 'annual'], default: 'off' },
+      enrich: { type: Boolean, default: false },
+      notify: { type: Boolean, default: true },
     },
     /** Descubrimiento de activos que no tienes: consentimiento propio y separado. */
     discovery: {

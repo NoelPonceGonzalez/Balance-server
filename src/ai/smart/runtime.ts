@@ -17,6 +17,9 @@ import { aiGateway } from '../runtime.js';
 import type { SmartCandidate, SmartCategory } from './detectors.js';
 import { localClock } from './policy.js';
 import { runSmart, type SmartDeps, type SmartStore } from './engine.js';
+import { cached } from '../cache.js';
+import { smartExtra } from '../auto/smart-extra.js';
+import { automationPrefs, loadAutoData } from '../auto/runtime.js';
 
 const isDuplicate = (error: unknown) => (error as { code?: number })?.code === 11000;
 
@@ -98,7 +101,7 @@ export async function enrichWithAi(userId: string, candidate: SmartCandidate): P
 }
 
 export function smartDeps(): SmartDeps {
-  return { store: mongoSmartStore, source: serverFinanceSource, enrich: enrichWithAi };
+  return { store: mongoSmartStore, source: serverFinanceSource, enrich: enrichWithAi, extra: smartExtra((userId) => cached(userId, 'auto-data', 5 * 60_000, () => loadAutoData(userId)), automationPrefs) };
 }
 
 let running = false;

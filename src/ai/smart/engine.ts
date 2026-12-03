@@ -38,6 +38,11 @@ export interface SmartDeps {
   store: SmartStore;
   source: FinanceSource;
   now?: () => Date;
+  /**
+   * MACROFASE 05: candidatos de otros detectores deterministas (anomalías, recurrencias, resúmenes). Si fallan, los
+   * avisos de siempre siguen saliendo.
+   */
+  extra?: (userId: string, prefs: SmartPrefs) => Promise<SmartCandidate[]>;
   /** Reescritura opcional con IA. Debe respetar su propio tiempo máximo; null = usar el texto determinista. */
   enrich?: (userId: string, candidate: SmartCandidate) => Promise<string | null>;
 }
@@ -66,6 +71,30 @@ async function textOf(userId: string, candidate: SmartCandidate, deps: SmartDeps
   }
 }
 
+/**
+ * Junta los candidatos de siempre con los adicionales sin repetir un mismo hecho: misma clave, o una anomalía de
+ * concentración cuando ya hay aviso de concentración.
+ */
+export async function withExtra(userId: string, base: SmartCandidate[], deps: Pick<SmartDeps, 'extra'>, prefs: SmartPrefs): Promise<SmartCandidate[]> {
+  if (!deps.extra) return base;
+  let extra: SmartCandidate[] = [];
+  try {
+    extra = await deps.extra(userId, prefs);
+  } catch {
+    extra = [];
+  }
+  const keys = new Set(base.map((row) => row.dedupeKey));
+  const hasConcentration = base.some((row) => row.category === 'concentration');
+  const out = [...base];
+  for (const row of extra) {
+    if (keys.has(row.dedupeKey)) continue;
+    if (hasConcentration && row.dedupeKey.startsWith('anomaly:concentration:')) continue;
+    keys.add(row.dedupeKey);
+    out.push(row);
+  }
+  return out;
+}
+
 export async function runSmart(userId: string, deps: SmartDeps): Promise<SmartReport> {
   const started = Date.now();
   const report: SmartReport = { status: 'ok', candidates: 0, sent: [], baseline: [], deferred: [], skipped: [], enriched: 0, enrichFailed: 0, ms: 0 };
@@ -73,7 +102,7 @@ export async function runSmart(userId: string, deps: SmartDeps): Promise<SmartRe
   if (!settings?.smart.enabled) return { ...report, status: 'disabled', ms: Date.now() - started };
   const now = (deps.now ?? (() => new Date()))();
   const snap = await deps.source.load(userId);
-  const candidates = detect(snap);
+  const candidates = await withExtra(userId, detect(snap), deps, settings.smart);
   report.candidates = candidates.length;
   const { day } = localClock(now, settings.timeZone);
   const state = await deps.store.state(userId, day, settings.timeZone);
@@ -113,13 +142,13 @@ export async function runSmart(userId: string, deps: SmartDeps): Promise<SmartRe
 }
 
 /** Vista previa sin efectos: qué saldría ahora y por qué no sale lo demás. */
-export async function previewSmart(userId: string, deps: Pick<SmartDeps, 'store' | 'source' | 'now'>, prefsOverride?: Partial<SmartPrefs>) {
+export async function previewSmart(userId: string, deps: Pick<SmartDeps, 'store' | 'source' | 'now' | 'extra'>, prefsOverride?: Partial<SmartPrefs>) {
   const settings = await deps.store.settings(userId);
   const now = (deps.now ?? (() => new Date()))();
   const timeZone = settings?.timeZone || 'Europe/Madrid';
   const prefs: SmartPrefs = { enabled: true, categories: [...SMART_CATEGORIES], maxPerDay: 2, quietFrom: '22:00', quietTo: '08:00', digest: false, cooldownHours: 72, ...(settings?.smart || {}), ...prefsOverride };
   const snap = await deps.source.load(userId);
-  const candidates = detect(snap);
+  const candidates = await withExtra(userId, detect(snap), deps as Pick<SmartDeps, 'extra'>, prefs);
   const { day } = localClock(now, timeZone);
   const state = await deps.store.state(userId, day, timeZone);
   const plan = planSmart(candidates, { ...prefs, enabled: true }, state, now, timeZone);
