@@ -17,6 +17,7 @@ import type mongoose from 'mongoose';
 import { syncInvestPlans } from './invest-watch.js';
 import { sendToUser } from './push.js';
 import { eurosText } from '../domain/notice-text.js';
+import { amountFormat } from '../domain/money-text.js';
 
 const NAMES: Record<LimitAsset, string> = { bitcoin: 'Bitcoin', ethereum: 'Ethereum' };
 const FRESH_MS = 20 * 60 * 1000;
@@ -206,8 +207,8 @@ export async function executeLimitOrder(orderId: string, priceEur: number, quant
     );
     if (!claimed) return null;
     const label = claimed.limitCurrency === 'USD'
-      ? `${NAMES[claimed.asset as LimitAsset]} a ${claimed.limitPrice.toLocaleString('es-ES')} $`
-      : `${NAMES[claimed.asset as LimitAsset]} a ${claimed.limitPrice.toLocaleString('es-ES')} €`;
+      ? `${NAMES[claimed.asset as LimitAsset]} a ${amountFormat({ maximumFractionDigits: 3 }).format(claimed.limitPrice)} $`
+      : `${NAMES[claimed.asset as LimitAsset]} a ${amountFormat({ maximumFractionDigits: 3 }).format(claimed.limitPrice)} €`;
     const saved = await insertMovement(
       session,
       userId,

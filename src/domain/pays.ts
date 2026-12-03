@@ -1,3 +1,4 @@
+import { amountFormat } from './money-text.js';
 export type PayState = 'pending' | 'claimed' | 'done';
 
 export interface PayRow {
@@ -18,7 +19,7 @@ export interface PayAsk {
 }
 
 export function euros(value: number): string {
-  return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(value);
+  return amountFormat({ style: 'currency', currency: 'EUR' }).format(value);
 }
 
 /** El que debe dice que ha pagado. El que cobra confirma o lo devuelve. */

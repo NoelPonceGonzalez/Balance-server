@@ -8,6 +8,9 @@
  *  - Liquidación parcial: el pago informado se separa del resto; nunca se cobra dos veces lo mismo.
  *  - Simplificación de deudas: solo propuesta informativa, que conserva el saldo neto de cada persona.
  */
+import { amountFormat } from './money-text.js';
+
+const TWO = amountFormat({ minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const SHARED_CONTEXTS = ['couple', 'trip', 'friends', 'group', 'home', 'event', 'goal'] as const;
 export type SharedContext = (typeof SHARED_CONTEXTS)[number];
 export const CONTEXT_LABEL: Record<SharedContext, string> = {
@@ -51,7 +54,7 @@ export function splitShares(amountCents: number, rule: SplitRule, order: string[
   if (rule.mode === 'amounts') {
     const cents = ordered.map(([id, value]) => [id, toCents(value)] as const);
     const total = cents.reduce((sum, [, value]) => sum + value, 0);
-    if (total !== amountCents) return { ok: false, error: `Las partes suman ${(total / 100).toFixed(2)} y el gasto es ${(amountCents / 100).toFixed(2)}.` };
+    if (total !== amountCents) return { ok: false, error: `Las partes suman ${TWO.format(total / 100)} y el gasto es ${TWO.format(amountCents / 100)}.` };
     return { ok: true, shares: new Map(cents) };
   }
   const percent = ordered.reduce((sum, [, value]) => sum + value, 0);

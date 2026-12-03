@@ -4,9 +4,10 @@ import { Watch } from '../models/Watch.js';
 import { readCsfloatKey } from './csfloat-key.js';
 import { sendToUser } from './push.js';
 import { openAsks, type OpenAsk } from './skins.js';
+import { amountFormat } from '../domain/money-text.js';
 
 function money(value: number): string {
-  return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(value);
+  return amountFormat({ style: 'currency', currency: 'EUR' }).format(value);
 }
 
 function cheapest(asks: OpenAsk[]): OpenAsk | null {

@@ -18,6 +18,7 @@ import { listDueFixed, remindDuePayments } from '../services/plan-reminders.js';
 import { afterBuyChange, breakEvenTarget, changeBuyInSession, editBuy, fillRefs, investView, livePriceForBuy, markBuyInSession, readBuys, readWatch, syncInvestPlan } from '../services/invest-watch.js';
 import { readOwnReceipt, readReceipt, saveReceiptOnce } from '../services/receipts.js';
 import { idempotencyOf, sendOutcome } from '../services/idempotency.js';
+import { amountFormat } from '../domain/money-text.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -1109,7 +1110,7 @@ function remember(plan: { settled?: { key: string; done: boolean; amount?: numbe
 }
 
 function moneyLabel(amount: number): string {
-  return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(amount);
+  return amountFormat({ style: 'currency', currency: 'EUR' }).format(amount);
 }
 
 function memberName(plan: { members: { userId: unknown; name: string }[] }, id: string): string {

@@ -4,6 +4,7 @@ import { Plan } from '../models/Plan.js';
 import { User } from '../models/User.js';
 import { sendToUser } from './push.js';
 import { runJob } from '../ops/jobs.js';
+import { amountFormat } from '../domain/money-text.js';
 
 async function finishedPlanIds(userId: string): Promise<Set<string>> {
   const { forecastPlanList } = await import('./ledger.js');
@@ -39,7 +40,7 @@ function inWindow(date: string, today: string): boolean {
 }
 
 function euros(amount: number): string {
-  return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(amount);
+  return amountFormat({ style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(amount);
 }
 
 function dayLabel(date: string): string {
@@ -230,7 +231,7 @@ async function runReminders(userId: string): Promise<void> {
 async function remindTripPayments(userId: string): Promise<void> {
   const plans = await Plan.find({ kind: 'gastos', tripStatus: 'settling', 'members.userId': userId });
   const now = Date.now();
-  const money = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' });
+  const money = amountFormat({ style: 'currency', currency: 'EUR' });
   for (const plan of plans) {
     let dirty = false;
     for (const row of plan.settlements || []) {

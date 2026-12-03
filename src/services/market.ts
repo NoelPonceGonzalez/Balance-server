@@ -37,6 +37,7 @@ import { checkSkinWatches, checkTrackedListings } from './csfloat-listings.js';
 import { withMoves } from './story.js';
 import { CATALOG, CATALOG_GROUPS, isRawValue, movers } from '../domain/catalog.js';
 import { runJob } from '../ops/jobs.js';
+import { amountFormat } from '../domain/money-text.js';
 
 const UA = 'Mozilla/5.0';
 const FRESH_MS = 45_000;
@@ -348,12 +349,12 @@ async function markQuoteError(source: QuoteSource, externalId: string, message: 
 function money(value: number): string {
   const abs = Math.abs(value);
   const digits = abs >= 1 ? 2 : abs >= 0.01 ? 4 : 6;
-  return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: digits }).format(value);
+  return amountFormat({ style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: digits }).format(value);
 }
 
 function levelText(key: string, value: number): string {
   if (key.startsWith('yahoo:^')) {
-    return `${new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 }).format(value)} puntos`;
+    return `${amountFormat({ maximumFractionDigits: 2 }).format(value)} puntos`;
   }
   return money(value);
 }

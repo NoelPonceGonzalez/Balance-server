@@ -6,6 +6,7 @@
 import { untrusted } from '../redact.js';
 import type { FinancialContext } from '../context/types.js';
 import { soundsLikeAdvice } from './regulatory.js';
+import { wholeText } from '../../domain/money-text.js';
 
 export interface RiskHistory {
   /** Volatilidad anualizada (0,18 = 18 %) o null si no hay datos diarios suficientes. */
@@ -159,7 +160,7 @@ export interface DeclaredProfile {
 }
 
 const pctText = (share: number) => `${(Math.round(share * 1000) / 10).toLocaleString('es-ES')} %`;
-const eurText = (value: number) => `${Math.round(value).toLocaleString('es-ES')} €`;
+const eurText = (value: number) => `${wholeText(Math.round(value))} €`;
 
 export function observations(snap: FinancialContext, analytics: PortfolioAnalytics, profile: DeclaredProfile | null): Observation[] {
   const out: Observation[] = [];

@@ -10,6 +10,7 @@
  */
 import { estimateInput, estimateTokens } from '../cost.js';
 import type { AiMessage, AiProvider, ProviderRequest, ProviderResult, StreamEvent } from '../types.js';
+import { amountFormat } from '../../domain/money-text.js';
 
 export type MockFailure = 'rate_limited' | 'unavailable' | 'invalid' | 'hang' | 'error';
 
@@ -47,7 +48,7 @@ function toolResults(messages: AiMessage[]) {
 }
 
 const number = (value: number, unit: string) => {
-  const text = value.toLocaleString('es-ES', { minimumFractionDigits: unit === 'EUR' ? 2 : 0, maximumFractionDigits: unit === 'EUR' ? 2 : 1 });
+  const text = amountFormat({ minimumFractionDigits: unit === 'EUR' ? 2 : 0, maximumFractionDigits: unit === 'EUR' ? 2 : 1 }).format(value);
   return unit === 'EUR' ? `${text} €` : unit === '%' ? `${text} %` : text;
 };
 

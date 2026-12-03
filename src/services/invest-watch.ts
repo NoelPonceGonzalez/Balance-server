@@ -10,6 +10,7 @@ import { User } from '../models/User.js';
 import { asDay, asMoney } from '../validate.js';
 import { sendToUser } from './push.js';
 import type mongoose from 'mongoose';
+import { amountFormat } from '../domain/money-text.js';
 
 const PRICE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
@@ -400,7 +401,7 @@ export async function changeBuyInSession(session: mongoose.ClientSession | null,
   const linked = (buy.movementIds || []).length > 0;
   if (change) {
     if (linked && change.amount < (buy.spent || 0) - 0.005) {
-      throw new HttpError(400, `Ya llevas ${(buy.spent || 0).toFixed(2).replace('.', ',')} € en esta tanda; el importe tiene que ser igual o mayor.`);
+      throw new HttpError(400, `Ya llevas ${amountFormat({ minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(buy.spent || 0)} € en esta tanda; el importe tiene que ser igual o mayor.`);
     }
     buy.set({ amount: change.amount, date: change.date });
   } else {

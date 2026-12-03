@@ -11,6 +11,7 @@ import { INVEST_ASSETS } from '../domain/invest.js';
 import { todayKey } from '../domain/finance.js';
 import { followBook, planMoves, type Followed } from '../domain/follow.js';
 import { sendToUser } from './push.js';
+import { amountFormat } from '../domain/money-text.js';
 
 const GAP_MS = 30 * 60_000;
 const FRESH_MS = 6 * 60 * 60_000;
@@ -22,7 +23,7 @@ type FollowMap = Map<string, Map<string, Followed>>;
 
 function money(value: number | null): string {
   if (value == null) return '—';
-  return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: value >= 100 ? 0 : 2 }).format(value);
+  return amountFormat({ style: 'currency', currency: 'EUR', maximumFractionDigits: value >= 100 ? 0 : 2 }).format(value);
 }
 
 function signedPct(value: number): string {

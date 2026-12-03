@@ -6,6 +6,7 @@
  */
 import { untrusted } from '../redact.js';
 import type { FinancialContext } from '../context/types.js';
+import { amountFormat } from '../../domain/money-text.js';
 
 export const SMART_CATEGORIES = ['goals', 'budgets', 'liquidity', 'concentration', 'upcoming', 'income', 'savings', 'anomalies', 'recurring', 'summaries'] as const;
 /** MACROFASE 05: categorías que salen de la automatización (anomalías, recurrencias) y de los resúmenes periódicos. */
@@ -25,7 +26,7 @@ export interface SmartCandidate {
   url: string;
 }
 
-const EUR = new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
+const EUR = amountFormat({ style: 'currency', currency: 'EUR', maximumFractionDigits: 0 });
 const euros = (value: number) => EUR.format(Math.round(value));
 const percent = (share: number) => `${Math.round(share * 100)} %`;
 const name = (text: string) => untrusted(text, 40) || 'sin nombre';

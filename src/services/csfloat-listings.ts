@@ -7,6 +7,7 @@ import { TrackedListing } from '../models/TrackedListing.js';
 import { readCsfloatKey } from './csfloat-key.js';
 import { sendToUser } from './push.js';
 import { medianEur, pricedHistory, steamIcon, usdPerEur } from './skins.js';
+import { amountFormat } from '../domain/money-text.js';
 
 export const LISTING_SORTS = ['lowest_price', 'highest_price', 'lowest_float', 'highest_float', 'most_recent', 'best_deal'] as const;
 export type ListingSort = (typeof LISTING_SORTS)[number];
@@ -62,7 +63,7 @@ type RawListing = {
 };
 
 function money(value: number): string {
-  return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(value);
+  return amountFormat({ style: 'currency', currency: 'EUR' }).format(value);
 }
 
 function finite(value: unknown): number | null {

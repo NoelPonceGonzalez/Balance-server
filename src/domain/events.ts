@@ -1,4 +1,5 @@
 import { addDays } from './finance.js';
+import { amountFormat } from './money-text.js';
 
 /** A partir de aquí una salida a bolsa es lo bastante grande como para mover el resto del mercado. */
 export const MEGA_IPO_USD = 5_000_000_000;
@@ -109,10 +110,10 @@ function usdText(value: number): string {
   if (value >= 1_000_000_000) {
     const billions = value / 1_000_000_000;
     const digits = billions >= 10 ? 0 : 1;
-    const shown = new Intl.NumberFormat('es-ES', { maximumFractionDigits: digits }).format(billions);
+    const shown = amountFormat({ maximumFractionDigits: digits }).format(billions);
     return `${shown} mil millones de dólares`;
   }
-  return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
+  return amountFormat({ style: 'currency', currency: 'USD', maximumFractionDigits: 0 }).format(value);
 }
 
 function dayLabel(day: string): string {
