@@ -63,6 +63,14 @@ export interface EntitlementRecord {
   limits?: Partial<AiLimits>;
   /** Hasta cuándo vale (prueba). null = sin fecha. */
   until?: Date | null;
+  /** MACROFASE 05 (J): suspendido = sin inteligencia con modelo (las funciones deterministas siguen). */
+  status?: 'active' | 'suspended';
+  /** Acceso experimental (además del plan). */
+  experimental?: boolean;
+  /** Modelos (claves del catálogo) que puede usar; vacío o ausente = los del catálogo habilitados. */
+  allowedModels?: string[];
+  /** Funcionalidades apagadas solo para este usuario. */
+  disabledFeatures?: Feature[];
 }
 
 export interface Entitlement {
@@ -71,7 +79,14 @@ export interface Entitlement {
   limits: AiLimits;
   source: 'default' | 'record' | 'dev';
   expired: boolean;
+  status: 'active' | 'suspended';
+  /** Fecha de caducidad (ISO) si la tiene y sigue vigente. */
+  until: string | null;
+  allowedModels: string[] | null;
+  disabledFeatures: Feature[];
 }
+
+const MODEL_CAPABILITIES: CapabilityKey[] = ['ai.assistant', 'ai.smart-notices', 'ai.investment', 'ai.discovery', 'ai.experimental'];
 
 export function resolveEntitlement(record: EntitlementRecord | null, base: AiLimits, now: Date, devPlan: string | null = null): Entitlement {
   const expired = Boolean(record?.until && record.until.getTime() < now.getTime());
@@ -79,10 +94,14 @@ export function resolveEntitlement(record: EntitlementRecord | null, base: AiLim
   const plan: PlanKey = record && !expired ? record.plan : devValid ?? 'basic';
   const source: Entitlement['source'] = record && !expired ? 'record' : devValid ? 'dev' : 'default';
   const caps = new Set<CapabilityKey>(PLAN_CAPABILITIES[plan]);
-  if (record && !expired) {
-    for (const cap of record.grant || []) caps.add(cap);
-    for (const cap of record.revoke || []) caps.delete(cap);
+  const live = record && !expired ? record : null;
+  if (live) {
+    for (const cap of live.grant || []) caps.add(cap);
+    for (const cap of live.revoke || []) caps.delete(cap);
+    if (live.experimental) caps.add('ai.experimental');
   }
+  const status: Entitlement['status'] = live?.status === 'suspended' ? 'suspended' : 'active';
+  if (status === 'suspended') for (const cap of MODEL_CAPABILITIES) caps.delete(cap);
   const custom = record && !expired ? record.limits || {} : {};
   const merged = { ...base, ...PLAN_LIMITS[plan], ...custom, featureDailyUsd: { ...base.featureDailyUsd, ...(custom.featureDailyUsd || {}) } } as AiLimits;
   // Lo del usuario nunca supera lo global.
@@ -92,7 +111,12 @@ export function resolveEntitlement(record: EntitlementRecord | null, base: AiLim
   merged.perRequestUsd = Math.min(merged.perRequestUsd, base.perRequestUsd);
   merged.maxOutputTokens = Math.min(merged.maxOutputTokens, base.maxOutputTokens);
   merged.maxInputTokens = Math.min(merged.maxInputTokens, base.maxInputTokens);
-  return { plan, capabilities: [...caps], limits: merged, source, expired };
+  return {
+    plan, capabilities: [...caps], limits: merged, source, expired, status,
+    until: live?.until ? new Date(live.until).toISOString() : null,
+    allowedModels: live?.allowedModels?.length ? [...live.allowedModels] : null,
+    disabledFeatures: [...(live?.disabledFeatures || [])],
+  };
 }
 
 export const hasCapability = (entitlement: Entitlement, capability: CapabilityKey) => entitlement.capabilities.includes(capability);

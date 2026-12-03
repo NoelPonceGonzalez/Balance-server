@@ -35,7 +35,6 @@ import { previewSmart } from '../ai/smart/engine.js';
 import { smartDeps } from '../ai/smart/runtime.js';
 import { AUTOMATION_KINDS } from '../ai/auto/engine.js';
 import { activeProviders, aiConfig, aiGateway, CONSENT_VERSION } from '../ai/runtime.js';
-import { MICRO } from '../ai/cost.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -94,8 +93,16 @@ export async function settingsOf(userId: string) {
 
 router.get('/status', asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
-  const status = await aiGateway().status(userId);
-  res.json({ ...status, config: publicConfig(aiConfig()), consentVersion: CONSENT_VERSION });
+  const gateway = aiGateway();
+  const [status, plan] = await Promise.all([gateway.status(userId), gateway.userPlan(userId)]);
+  // MACROFASE 05 (J): el cupo se enseña en porcentaje y consultas; los dólares internos no salen del servidor.
+  const { remaining: _usd, ...visible } = status;
+  res.json({ ...visible, remaining: { runs: plan.quota.runsLeft }, quota: plan.quota, config: publicConfig(aiConfig()), consentVersion: CONSENT_VERSION });
+}));
+
+/** MACROFASE 05 (J): tu plan de inteligencia (capacidades, cupo usado en %, renovación, lo no disponible y por qué). */
+router.get('/plan', asyncRoute(async (req, res) => {
+  res.json(await aiGateway().userPlan(owner(req as AuthRequest)));
 }));
 
 router.get('/settings', asyncRoute(async (req, res) => {
@@ -189,24 +196,22 @@ router.get('/usage', asyncRoute(async (req, res) => {
   const since = new Date(Date.now() - 30 * 86_400_000);
   const rows = await AiUsage.find({ userId: new mongoose.Types.ObjectId(userId), at: { $gte: since } }).select('feature estimatedMicro reportedMicro demo status inputTokens outputTokens at').lean();
   const real = rows.filter((row) => !row.demo);
-  const byFeature: Record<string, { runs: number; usd: number }> = {};
+  // MACROFASE 05 (J): consultas por función y cupo en porcentaje; sin dólares (costes internos, no un precio).
+  const byFeature: Record<string, { runs: number }> = {};
   for (const row of real) {
-    const entry = byFeature[row.feature] ?? { runs: 0, usd: 0 };
+    const entry = byFeature[row.feature] ?? { runs: 0 };
     entry.runs += 1;
-    entry.usd += (row.reportedMicro ?? row.estimatedMicro ?? 0) / MICRO;
     byFeature[row.feature] = entry;
   }
-  const status = await aiGateway().status(userId);
+  const plan = await aiGateway().userPlan(userId);
   res.json({
     period: { from: since.toISOString().slice(0, 10), days: 30 },
     calls: real.length,
     demoCalls: rows.length - real.length,
-    estimatedUsd: real.reduce((sum, row) => sum + (row.estimatedMicro ?? 0), 0) / MICRO,
-    reportedUsd: real.some((row) => row.reportedMicro != null) ? real.reduce((sum, row) => sum + (row.reportedMicro ?? 0), 0) / MICRO : null,
-    tokens: { input: real.reduce((sum, row) => sum + row.inputTokens, 0), output: real.reduce((sum, row) => sum + row.outputTokens, 0) },
     byFeature,
-    remaining: status.remaining,
-    note: 'Coste estimado con los precios públicos del catálogo; el proveedor no informa el coste en cada respuesta.',
+    quota: plan.quota,
+    renews: plan.renews,
+    remaining: { runs: plan.quota.runsLeft },
   });
 }));
 

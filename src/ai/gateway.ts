@@ -25,6 +25,7 @@ import { AiError, isAiError } from './errors.js';
 import { redact, redactDeep } from './redact.js';
 import { route, TASK_PROFILES } from './router.js';
 import { parseJsonObject, schemaProblems } from './schema.js';
+import { planView, type PlanView } from './plan-view.js';
 import type { AiMessage, AiProvider, AiToolSpec, Feature, JsonSchema, ProviderId, ProviderResult, Sensitivity, StreamEvent, TaskKind, TokenUsage } from './types.js';
 import { RETRYABLE } from './types.js';
 import type { UsageSink } from './usage.js';
@@ -44,6 +45,11 @@ export interface GatewayDeps {
    * que no esté en la lista, aunque el elegido falle.
    */
   consentedProviders?: (userId: string) => Promise<ProviderId[]>;
+  /**
+   * MACROFASE 05 (J): indicadores de administración en caliente (apagar todo, un proveedor o una función sin
+   * reiniciar). Se leen con una caché corta. Si no se pueden leer, se aplica lo prudente: inteligencia apagada.
+   */
+  flags?: () => Promise<RuntimeFlags>;
   now?: () => Date;
   /** Día y mes del periodo de presupuesto (por defecto, UTC). */
   period?: (now: Date) => { day: string; month: string };
@@ -91,6 +97,15 @@ export interface GatewayStatus {
   remaining: { dayUsd: number; monthUsd: number; runs: number };
 }
 
+export interface RuntimeFlags {
+  off: boolean;
+  providers: ProviderId[];
+  features: Feature[];
+}
+
+const NO_FLAGS: RuntimeFlags = { off: false, providers: [], features: [] };
+const FLAGS_TTL_MS = 30_000;
+
 const utcPeriod = (now: Date) => ({ day: now.toISOString().slice(0, 10), month: now.toISOString().slice(0, 7) });
 
 export class AiGateway {
@@ -100,6 +115,22 @@ export class AiGateway {
 
   constructor(deps: GatewayDeps) {
     this.deps = deps;
+  }
+
+  private flagCache: { at: number; value: RuntimeFlags } | null = null;
+
+  /** Indicadores de administración (caché de 30 s). Un fallo al leerlos apaga la inteligencia (fail-closed). */
+  private async flags(): Promise<RuntimeFlags> {
+    if (!this.deps.flags) return NO_FLAGS;
+    const now = Date.now();
+    if (this.flagCache && now - this.flagCache.at < FLAGS_TTL_MS) return this.flagCache.value;
+    try {
+      const value = await this.deps.flags();
+      this.flagCache = { at: now, value };
+      return value;
+    } catch {
+      return { off: true, providers: [], features: [] };
+    }
   }
 
   private breaker(id: ProviderId) {
@@ -143,11 +174,12 @@ export class AiGateway {
     const { day, month } = (this.deps.period ?? utcPeriod)(now);
     const [entitlement, consent, used] = await Promise.all([this.deps.entitlement(userId), this.deps.consent(userId), this.deps.ledger.usage(userId, day, month)]);
     const mode = this.mode();
+    const flags = await this.flags();
     const feature = {} as GatewayStatus['feature'];
     for (const key of Object.keys(FEATURE_CAPABILITY) as Feature[]) {
-      const reason = mode === 'off' ? 'disabled'
+      const reason = mode === 'off' || flags.off ? 'disabled'
         : mode === 'not-configured' ? 'not_configured'
-          : this.deps.config.disabledFeatures.includes(key) ? 'feature_disabled'
+          : this.deps.config.disabledFeatures.includes(key) || flags.features.includes(key) || entitlement.disabledFeatures?.includes(key) ? 'feature_disabled'
             : !hasCapability(entitlement, FEATURE_CAPABILITY[key]) ? 'not_entitled'
               : null;
       feature[key] = { available: reason == null, reason };
@@ -168,6 +200,14 @@ export class AiGateway {
     };
   }
 
+  /** MACROFASE 05 (J): vista del plan para el usuario (porcentajes de cupo, renovación y motivos; sin dólares). */
+  async userPlan(userId: string): Promise<PlanView> {
+    const now = (this.deps.now ?? (() => new Date()))();
+    const { day, month } = (this.deps.period ?? utcPeriod)(now);
+    const [status, entitlement, used] = await Promise.all([this.status(userId), this.deps.entitlement(userId), this.deps.ledger.usage(userId, day, month)]);
+    return planView(entitlement, used, status.feature, now);
+  }
+
   async run(input: RunInput): Promise<RunResult> {
     const { config, ledger } = this.deps;
     const runId = input.runId ?? randomUUID();
@@ -182,6 +222,11 @@ export class AiGateway {
     if (!input.system || !input.messages.length) throw new AiError('bad_request', 'petición vacía');
     const entitlement = await this.deps.entitlement(input.userId);
     if (!hasCapability(entitlement, FEATURE_CAPABILITY[input.feature])) throw new AiError('not_entitled');
+    // MACROFASE 05 (J): apagado para este usuario o por un indicador de administración en caliente.
+    if (entitlement.disabledFeatures?.includes(input.feature)) throw new AiError('feature_disabled');
+    const flags = await this.flags();
+    if (flags.off) throw new AiError('disabled');
+    if (flags.features.includes(input.feature)) throw new AiError('feature_disabled');
     if (this.mode() === 'not-configured') throw new AiError('not_configured');
     const limits = entitlement.limits;
     const maxOutput = Math.min(input.maxOutputTokens ?? profile.maxOutput, profile.maxOutput, limits.maxOutputTokens);
@@ -191,9 +236,10 @@ export class AiGateway {
     const { day, month } = (this.deps.period ?? utcPeriod)(now);
     const allowed = input.sensitivity === 'personal-financial' && this.deps.consentedProviders ? new Set(await this.deps.consentedProviders(input.userId)) : null;
     const consented = (model: ModelEntry) => !allowed || this.deps.providers[model.provider]?.demo === true || allowed.has(model.provider);
+    const permitted = (model: ModelEntry) => !flags.providers.includes(model.provider) && (!entitlement.allowedModels || entitlement.allowedModels.includes(model.key) || this.deps.providers[model.provider]?.demo === true);
     const decision = route(input.task, {
       models: this.models(),
-      usable: (model) => this.usable(model) && consented(model),
+      usable: (model) => this.usable(model) && permitted(model) && consented(model),
       day,
       sensitivity: input.sensitivity,
       stream: Boolean(input.stream),
@@ -201,7 +247,7 @@ export class AiGateway {
     });
     if (decision.kind !== 'model') {
       // Hay un modelo capaz pero de un proveedor sin permiso: se dice, no se cambia de proveedor por la puerta de atrás.
-      if (allowed && route(input.task, { models: this.models(), usable: (model) => this.usable(model), day, sensitivity: input.sensitivity, stream: Boolean(input.stream), extraNeeds: input.schema ? ['structured'] : [] }).kind === 'model') {
+      if (allowed && route(input.task, { models: this.models(), usable: (model) => this.usable(model) && permitted(model), day, sensitivity: input.sensitivity, stream: Boolean(input.stream), extraNeeds: input.schema ? ['structured'] : [] }).kind === 'model') {
         throw new AiError('no_consent', 'proveedor sin permiso del usuario');
       }
       throw new AiError('no_model', decision.reason);

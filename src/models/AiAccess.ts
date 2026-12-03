@@ -13,6 +13,11 @@ const AiEntitlementSchema = new mongoose.Schema(
     limits: { type: mongoose.Schema.Types.Mixed, default: null },
     until: { type: Date, default: null },
     note: { type: String, default: '', maxlength: 200 },
+    /** MACROFASE 05 (J): estado, acceso experimental, modelos permitidos y funciones apagadas para este usuario. */
+    status: { type: String, enum: ['active', 'suspended'], default: 'active' },
+    experimental: { type: Boolean, default: false },
+    allowedModels: { type: [String], default: [] },
+    disabledFeatures: { type: [String], default: [] },
   },
   { timestamps: true, versionKey: false },
 );

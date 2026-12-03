@@ -4,10 +4,11 @@
  */
 import mongoose from 'mongoose';
 import { AiEntitlement, AiSettings } from '../models/AiAccess.js';
+import { AiFlags } from '../models/AiAdmin.js';
 import { loadCatalog } from './catalog.js';
 import { readAiConfig, type AiConfig } from './config.js';
 import { resolveEntitlement, type EntitlementRecord } from './entitlements.js';
-import { AiGateway } from './gateway.js';
+import { AiGateway, type RuntimeFlags } from './gateway.js';
 import { AnthropicProvider } from './providers/anthropic.js';
 import { MockProvider } from './providers/mock.js';
 import { OpenAiProvider } from './providers/openai.js';
@@ -56,6 +57,16 @@ export async function consentedProvidersOf(userId: string): Promise<ProviderId[]
   return (consent.providers || []).filter((id): id is ProviderId => ['anthropic', 'openai', 'gemini'].includes(id));
 }
 
+/** MACROFASE 05 (J): indicadores de administración en caliente (documento «global» de pat_ai_flags). */
+export async function runtimeFlags(): Promise<RuntimeFlags> {
+  const doc = await AiFlags.findOne({ key: 'global' }).lean();
+  return {
+    off: doc?.off === true,
+    providers: (doc?.providers || []).filter((id): id is ProviderId => ['anthropic', 'openai', 'gemini', 'mock'].includes(id)),
+    features: (doc?.features || []) as RuntimeFlags['features'],
+  };
+}
+
 export function aiGateway(): AiGateway {
   if (gateway) return gateway;
   const cfg = aiConfig();
@@ -76,6 +87,7 @@ export function aiGateway(): AiGateway {
     entitlement: entitlementOf,
     consent: consentOf,
     consentedProviders: consentedProvidersOf,
+    flags: runtimeFlags,
   });
   if (cfg.enabled && !sweeper) {
     sweeper = setInterval(() => { void sweepReservations().catch(() => undefined); }, 5 * 60_000);
