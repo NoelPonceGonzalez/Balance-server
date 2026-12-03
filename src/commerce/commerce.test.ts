@@ -343,7 +343,7 @@ test('sensibilidad: cada caso mueve el resultado en la dirección esperada', () 
   assert.ok(by('La conversión baja').operatingEur < base.operatingEur);
   assert.ok(by('Los datos de mercado').operatingEur < base.operatingEur);
   assert.ok(by('Reembolsos').netRevenueEur < base.netRevenueEur);
-  assert.equal(cases.length, 10);
+  assert.equal(cases.length, 11);
 });
 
 test('resumen de negocio de administración: separa cobros reales y de prueba, y costes reales de estimados', () => {

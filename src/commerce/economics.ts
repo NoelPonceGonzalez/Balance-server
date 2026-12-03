@@ -80,8 +80,10 @@ export const ASSUMPTIONS: Assumptions = {
   infraPerActiveEur: 0.01,
   storageMbPerUser: 25,
   storageEurPerGb: 0.25,
-  supportMinutesPaying: 5,
-  supportMinutesFree: 0.3,
+  // Soporte atendido por el propietario valorado a 30 €/h: 2 min al mes por usuario de pago y 6 s por gratuito
+  // activo (unas 10 consultas de 6 min por cada 1.000 activos). Supuesto: ver la sensibilidad «Soporte ×3».
+  supportMinutesPaying: 2,
+  supportMinutesFree: 0.1,
   supportEurPerHour: 30,
   fixed: [
     { label: 'Servidor (EC2, captura del propietario: ≈ 7,60 $/mes)', eur: 7.0, known: true },
@@ -209,6 +211,7 @@ export function sensitivity(registered = 5_000, conversion = 0.05, prices: Price
     ['La mitad de las altas por tiendas móviles', { ...a, channels: [{ key: 'web', share: 0.5, storePct: 0 }, { key: 'ios', share: 0.3, storePct: 0.15 }, { key: 'android', share: 0.2, storePct: 0.15 }] }, conversion],
     ['Comisión estándar de App Store en la UE (26 %, sin programa para pequeñas empresas)', { ...a, channels: a.channels.map((c) => (c.key === 'web' ? c : { ...c, storePct: c.key === 'ios' ? 0.26 : 0.15 })) }, conversion],
     ['Reembolsos al 6 %', { ...a, refundRate: 0.06 }, conversion],
+    ['Soporte ×3 (más consultas por usuario)', { ...a, supportMinutesPaying: a.supportMinutesPaying * 3, supportMinutesFree: a.supportMinutesFree * 3 }, conversion],
     ['El almacenamiento por usuario se multiplica por 10', { ...a, storageMbPerUser: a.storageMbPerUser * 10 }, conversion],
     ['Más actividad por usuario (IA alta, soporte ×2, infraestructura ×2)', { ...a, aiIntensity: 'alta', supportMinutesPaying: a.supportMinutesPaying * 2, supportMinutesFree: a.supportMinutesFree * 2, infraPerActiveEur: a.infraPerActiveEur * 2 }, conversion],
   ];
