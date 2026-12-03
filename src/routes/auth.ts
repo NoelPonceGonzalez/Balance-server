@@ -5,6 +5,7 @@ import jwt from 'jsonwebtoken';
 import { config, security } from '../config/env.js';
 import { User } from '../models/User.js';
 import { deleteUserData } from '../services/delete-user.js';
+import { PushSub } from '../models/PushSub.js';
 import { authenticateToken, signGate, signToken, type AuthRequest } from '../middleware/auth.js';
 import { asyncRoute, ipKey, rateLimit } from '../http.js';
 import { createSession, listSessions, refreshSession, revokeAllSessions, revokeSession, sessionActive } from '../auth/session-store.js';
@@ -103,6 +104,16 @@ async function userFromBearer(req: AuthRequest) {
   } catch {
     return null;
   }
+}
+
+/**
+ * MACROFASE 06 (K): al cerrar las demás sesiones, los demás dispositivos dejan de recibir avisos (un móvil
+ * perdido no sigue enseñando importes en la pantalla de bloqueo). Se conserva el de este navegador si lo indica.
+ */
+async function dropOtherPushDevices(userId: string, keepEndpoint: unknown): Promise<number> {
+  const keep = typeof keepEndpoint === 'string' && keepEndpoint.startsWith('https://') && keepEndpoint.length <= 500 ? keepEndpoint : null;
+  const result = await PushSub.deleteMany({ userId, ...(keep ? { endpoint: { $ne: keep } } : {}) });
+  return result.deletedCount ?? 0;
 }
 
 function sessionPolicy(): SessionPolicy {
@@ -231,8 +242,10 @@ router.post(
     user.resetCodeTries = 0;
     await user.save();
     const id = String(user._id);
-    // Cambiar la contraseña cierra todas las sesiones (también las de dispositivo).
+    // Cambiar la contraseña cierra todas las sesiones (también las de dispositivo) y deja de avisar a los
+    // dispositivos que tenían sesión: al volver a entrar en cada uno, se suscribe de nuevo.
     await revokeAllSessions(id, 'password');
+    await dropOtherPushDevices(id, null);
     res.json({
       ...(await issue(req, res, user)),
       user: publicUser(user),
@@ -462,6 +475,7 @@ router.post(
     user.sessionVersion = (user.sessionVersion || 0) + 1;
     await user.save();
     await revokeAllSessions(String(user._id), 'logout-all');
+    await dropOtherPushDevices(String(user._id), req.body?.keepEndpoint);
     res.json({ ...(await issue(req, res, user)), user: publicUser(user) });
   }),
 );
@@ -509,6 +523,7 @@ router.post(
     user.sessionVersion = (user.sessionVersion || 0) + 1;
     await user.save();
     await revokeAllSessions(String(user._id), 'password');
+    await dropOtherPushDevices(String(user._id), req.body?.keepEndpoint);
     res.json({ ...(await issue(req, res, user)), user: publicUser(user) });
   }),
 );
