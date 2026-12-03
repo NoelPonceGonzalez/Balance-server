@@ -39,9 +39,15 @@ export function estimateInput(system: string, messages: AiMessage[], tools: AiTo
   return Math.ceil((chars / 3.5) * 1.15) + (tools.length ? 400 : 0);
 }
 
-/** Reserva del peor caso: toda la entrada estimada más el máximo de salida permitido. */
+/**
+ * Reserva del peor caso: toda la entrada estimada más el máximo de salida permitido. Si el modelo cobra más por
+ * escribir en caché que por la entrada normal (Anthropic: 1,25×), la entrada se cuenta a ese precio (MACROFASE 05).
+ */
 export function worstCaseMicro(inputTokens: number, maxOutputTokens: number, price: PriceEntry): number {
-  return costMicro({ input: inputTokens, output: maxOutputTokens, cacheRead: 0, cacheWrite: 0 }, price);
+  const writeIsDearer = price.cacheWrite != null && price.cacheWrite > price.input;
+  return writeIsDearer
+    ? costMicro({ input: 0, output: maxOutputTokens, cacheRead: 0, cacheWrite: inputTokens }, price)
+    : costMicro({ input: inputTokens, output: maxOutputTokens, cacheRead: 0, cacheWrite: 0 }, price);
 }
 
 export const usd = (micro: number) => Math.round(micro) / MICRO;

@@ -78,6 +78,26 @@ export class MongoBudgetLedger implements BudgetLedger {
     for (const row of reservation.keys) await AiBudgetCounter.updateOne({ key: row.key }, { $inc: { used: -(row.amount || 0) } });
   }
 
+  async hold(id: string, reason: string): Promise<void> {
+    if (!mongoose.isValidObjectId(id)) return;
+    // Los contadores no se tocan: queda contado el peor caso. Sin caducidad: se concilia a mano.
+    await AiReservation.updateOne({ _id: id, status: 'held' }, { $set: { status: 'uncertain', reason: reason.slice(0, 120), uncertainAt: new Date(), expiresAt: new Date(Date.now() + 400 * DAY_MS) } });
+  }
+
+  async reconcile(id: string, actualMicro: number): Promise<boolean> {
+    if (!mongoose.isValidObjectId(id) || !Number.isFinite(actualMicro) || actualMicro < 0) return false;
+    const reservation = await AiReservation.findOneAndUpdate({ _id: id, status: 'uncertain' }, { $set: { status: 'reconciled', reconciledAt: new Date(), actualMicro: Math.ceil(actualMicro) } });
+    if (!reservation) return false;
+    const delta = Math.ceil(actualMicro) - reservation.micro;
+    if (delta !== 0) {
+      for (const row of reservation.keys) {
+        if (row.unit === 'runs') continue;
+        await AiBudgetCounter.updateOne({ key: row.key }, { $inc: { used: delta } });
+      }
+    }
+    return true;
+  }
+
   async usage(userId: string, day: string, month: string) {
     const rows = await AiBudgetCounter.find({ key: { $in: [`u:${userId}:d:${day}`, `u:${userId}:m:${month}`, `u:${userId}:r:${day}`] } }).lean();
     const of = (key: string) => rows.find((row) => row.key === key)?.used ?? 0;
@@ -85,10 +105,13 @@ export class MongoBudgetLedger implements BudgetLedger {
   }
 }
 
-/** Libera las reservas que nadie concilió (proceso caído a mitad de una llamada). Idempotente. */
+/**
+ * Reservas que nadie concilió (proceso caído a mitad de una llamada): pasan a «inciertas» con el peor caso contado.
+ * Antes se liberaban; MACROFASE 05 (I.6): no se libera nada que el proveedor haya podido cobrar. Idempotente.
+ */
 export async function sweepReservations(ledger = new MongoBudgetLedger()): Promise<number> {
   const stale = await AiReservation.find({ status: 'held', expiresAt: { $lt: new Date() } }).select('_id').limit(500).lean();
-  for (const row of stale) await ledger.release(String(row._id));
+  for (const row of stale) await ledger.hold(String(row._id), 'sin conciliar (proceso interrumpido)');
   return stale.length;
 }
 

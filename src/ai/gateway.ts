@@ -11,7 +11,8 @@
  *   7. concurrencia;
  *   8. redacción de datos sensibles si sale del servidor;
  *   9. llamada con tiempo máximo y cancelación; un reintento como mucho y solo si aún no se ha emitido nada;
- *  10. validación de la respuesta (esquema si lo hay), registro del consumo y conciliación de la reserva.
+ *  10. validación de la respuesta (esquema si lo hay), registro del consumo y conciliación de la reserva; si la llamada
+ *      pudo cobrarse sin saberse cuánto, la reserva queda incierta con el peor caso (MACROFASE 05, I.6).
  */
 import { randomUUID } from 'crypto';
 import { Breaker } from './breaker.js';
@@ -37,6 +38,12 @@ export interface GatewayDeps {
   entitlement: (userId: string) => Promise<Entitlement>;
   /** Consentimiento del usuario para usar sus datos con un proveedor externo. */
   consent: (userId: string) => Promise<boolean>;
+  /**
+   * MACROFASE 05 (I.5): proveedores externos a los que el usuario dio su permiso (los que se le mostraron al darlo).
+   * Sin esta función no se filtra (pruebas y modo demostración). Con datos personales nunca se cambia a un proveedor
+   * que no esté en la lista, aunque el elegido falle.
+   */
+  consentedProviders?: (userId: string) => Promise<ProviderId[]>;
   now?: () => Date;
   /** Día y mes del periodo de presupuesto (por defecto, UTC). */
   period?: (now: Date) => { day: string; month: string };
@@ -182,15 +189,23 @@ export class AiGateway {
     if (inputTokens > limits.maxInputTokens) throw new AiError('too_large', `${inputTokens} tokens estimados`);
     const now = (this.deps.now ?? (() => new Date()))();
     const { day, month } = (this.deps.period ?? utcPeriod)(now);
+    const allowed = input.sensitivity === 'personal-financial' && this.deps.consentedProviders ? new Set(await this.deps.consentedProviders(input.userId)) : null;
+    const consented = (model: ModelEntry) => !allowed || this.deps.providers[model.provider]?.demo === true || allowed.has(model.provider);
     const decision = route(input.task, {
       models: this.models(),
-      usable: (model) => this.usable(model),
+      usable: (model) => this.usable(model) && consented(model),
       day,
       sensitivity: input.sensitivity,
       stream: Boolean(input.stream),
       extraNeeds: input.schema ? ['structured'] : [],
     });
-    if (decision.kind !== 'model') throw new AiError('no_model', decision.reason);
+    if (decision.kind !== 'model') {
+      // Hay un modelo capaz pero de un proveedor sin permiso: se dice, no se cambia de proveedor por la puerta de atrás.
+      if (allowed && route(input.task, { models: this.models(), usable: (model) => this.usable(model), day, sensitivity: input.sensitivity, stream: Boolean(input.stream), extraNeeds: input.schema ? ['structured'] : [] }).kind === 'model') {
+        throw new AiError('no_consent', 'proveedor sin permiso del usuario');
+      }
+      throw new AiError('no_model', decision.reason);
+    }
     const model = decision.model;
     const provider = this.deps.providers[model.provider] as AiProvider;
     // Datos personales hacia fuera: solo con consentimiento.
@@ -226,12 +241,14 @@ export class AiGateway {
         if (input.signal?.aborted) controller.abort(new AiError('cancelled'));
         let emitted = false;
         let emittedChars = 0;
+        /** La reserva ya se concilió con el uso real (respuesta recibida y descartada por no cumplir el esquema). */
+        let settled = false;
         const forward = (event: StreamEvent) => {
           if (event.type === 'text') { emitted = true; emittedChars += event.text.length; }
           input.onEvent?.(event);
         };
         try {
-          const result = await provider.generate({ model: model.apiModel, system, messages, tools: input.tools, schema: input.schema, maxOutputTokens: output, stream: Boolean(input.stream), signal: controller.signal }, forward);
+          const result = await provider.generate({ model: model.apiModel, system, messages, tools: input.tools, schema: input.schema, maxOutputTokens: output, stream: Boolean(input.stream), signal: controller.signal, cacheStatic: Boolean(input.tools?.length) }, forward);
           const latencyMs = Date.now() - started;
           const estimated = costMicro(result.usage, price);
           let structured: unknown;
@@ -242,6 +259,7 @@ export class AiGateway {
               await this.record(input, runId, step, model, provider, result.usage, estimated, result.reportedCostUsd, latencyMs, 'error', 'invalid_response', true);
               await ledger.settle(reservation, provider.demo ? 0 : estimated);
               this.breaker(model.provider).success();
+              settled = true;
               throw new AiError('invalid_response', problems.slice(0, 3).join('; '));
             }
           }
@@ -250,19 +268,24 @@ export class AiGateway {
           this.breaker(model.provider).success();
           return { ...result, runId, provider: model.provider, modelKey: model.key, demo: provider.demo, estimatedMicro: provider.demo ? 0 : estimated, structured, latencyMs, attempts };
         } catch (error) {
-          if (isAiError(error) && error.code === 'invalid_response') throw error;
+          if (settled) throw error;
           const latencyMs = Date.now() - started;
           const reason = controller.signal.reason;
           const failure: AiError = isAiError(reason) ? reason : isAiError(error) ? error : classify(error);
-          // Si ya salió texto o se canceló, la llamada pudo consumir: se concilia con una estimación prudente.
-          const consumed = emitted || failure.code === 'cancelled' || failure.code === 'timeout';
-          const usage: TokenUsage = consumed ? { input: inputTokens, output: emitted ? Math.min(output, estimateTokens('x'.repeat(emittedChars))) : 0, cacheRead: 0, cacheWrite: 0 } : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-          const estimated = consumed ? costMicro(usage, price) : 0;
-          await this.record(input, runId, step, model, provider, usage, consumed ? estimated : 0, null, latencyMs, failure.code === 'cancelled' ? 'cancelled' : 'error', failure.code, false);
-          if (consumed && !provider.demo) await ledger.settle(reservation, estimated);
-          else await ledger.release(reservation);
+          // MACROFASE 05 (I.6): solo se libera si el proveedor contestó con un error HTTP (no generó nada) o si la
+          // petición no llegó a salir. Cualquier otro fallo (red, tiempo agotado, cancelación, flujo cortado, respuesta
+          // ilegible) pudo cobrarse: se queda el peor caso reservado y la reserva pasa a «incierta» para conciliarla.
+          const notBilled = provider.demo || (!emitted && (failure.received || failure.code === 'not_configured'));
+          if (notBilled) {
+            await this.record(input, runId, step, model, provider, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, 0, null, latencyMs, failure.code === 'cancelled' ? 'cancelled' : 'error', failure.code, false);
+            await ledger.release(reservation);
+          } else {
+            await this.record(input, runId, step, model, provider, { input: inputTokens, output: emitted ? Math.min(output, estimateTokens('x'.repeat(emittedChars))) : 0, cacheRead: 0, cacheWrite: 0 }, worst, null, latencyMs, 'uncertain', failure.code, false);
+            await ledger.hold(reservation, failure.code);
+          }
           if (['provider_unavailable', 'timeout', 'provider_error'].includes(failure.code)) this.breaker(model.provider).failure();
-          const retry = RETRYABLE.includes(failure.code) && !emitted && attempts < 2 && !input.signal?.aborted && this.breaker(model.provider).state() !== 'open';
+          // Reintento solo si el intento fallido no pudo cobrarse (o es la demostración): nunca dos cobros por una respuesta.
+          const retry = notBilled && RETRYABLE.includes(failure.code) && !emitted && attempts < 2 && !input.signal?.aborted && this.breaker(model.provider).state() !== 'open';
           if (!retry) throw failure;
         } finally {
           clearTimeout(timer);
@@ -274,7 +297,7 @@ export class AiGateway {
     }
   }
 
-  private async record(input: RunInput, runId: string, step: number, model: ModelEntry, provider: AiProvider, usage: TokenUsage, estimated: number, reportedUsd: number | null | undefined, latencyMs: number, status: 'ok' | 'error' | 'cancelled', error: import('./types.js').AiErrorCode | null, measured: boolean) {
+  private async record(input: RunInput, runId: string, step: number, model: ModelEntry, provider: AiProvider, usage: TokenUsage, estimated: number, reportedUsd: number | null | undefined, latencyMs: number, status: 'ok' | 'error' | 'cancelled' | 'uncertain', error: import('./types.js').AiErrorCode | null, measured: boolean) {
     try {
       await this.deps.usage.record({
         runId, step, userId: input.userId, feature: input.feature, task: input.task, provider: model.provider, model: model.key,

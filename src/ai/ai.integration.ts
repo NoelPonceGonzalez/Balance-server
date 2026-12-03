@@ -44,10 +44,16 @@ describe('MACROFASE 04: inteligencia con base de datos', () => {
     await ledger.release(second.id);
     const usage = await ledger.usage(input.userId, input.day, input.month);
     assert.equal(usage.day, 10_000 - 600 - 1000);
-    // Una reserva caducada se devuelve sola.
+    // MACROFASE 05 (I.6): una reserva caducada ya no se devuelve sola (el proveedor pudo cobrar): pasa a «incierta»
+    // con el peor caso contado y se concilia a mano con el coste confirmado.
     await AiReservation.updateMany({ status: 'held' }, { $set: { expiresAt: new Date(Date.now() - 1000) } });
     assert.ok((await sweepReservations(ledger)) >= 8);
-    assert.equal((await ledger.usage(input.userId, input.day, input.month)).day, 400);
+    assert.equal((await ledger.usage(input.userId, input.day, input.month)).day, 10_000 - 600 - 1000);
+    const uncertain = await AiReservation.find({ status: 'uncertain' }).lean();
+    assert.ok(uncertain.length >= 8);
+    assert.equal(await ledger.reconcile(String(uncertain[0]._id), 250), true);
+    assert.equal((await ledger.usage(input.userId, input.day, input.month)).day, 10_000 - 600 - 1000 - 750);
+    assert.equal(await ledger.reconcile(String(uncertain[0]._id), 0), false, 'no se concilia dos veces');
   });
 
   it('herramientas sobre datos reales: mismas cifras que el contrato y solo del usuario', async () => {

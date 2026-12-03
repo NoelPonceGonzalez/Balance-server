@@ -25,6 +25,8 @@ const AiSettingsSchema = new mongoose.Schema(
       granted: { type: Boolean, default: false },
       at: { type: Date, default: null },
       version: { type: String, default: null },
+      /** MACROFASE 05 (I.5): proveedores externos que se le mostraron al dar el permiso (solo a esos van sus datos). */
+      providers: { type: [String], default: undefined },
     },
     /** Incluir la posición propia en planes compartidos (nunca datos de otros participantes). */
     includeShared: { type: Boolean, default: true },

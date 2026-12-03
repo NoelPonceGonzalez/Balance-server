@@ -11,6 +11,8 @@ import { AiGateway } from './gateway.js';
 import { AnthropicProvider } from './providers/anthropic.js';
 import { MockProvider } from './providers/mock.js';
 import { OpenAiProvider } from './providers/openai.js';
+import { GeminiProvider } from './providers/gemini.js';
+import type { ProviderId } from './types.js';
 import { MongoBudgetLedger, MongoUsageSink, sweepReservations } from './store-mongo.js';
 
 /** Versión del texto de consentimiento que acepta el usuario (si cambia, se vuelve a pedir). */
@@ -37,6 +39,23 @@ export async function consentOf(userId: string): Promise<boolean> {
   return Boolean(settings?.consent?.granted && settings.consent.version === CONSENT_VERSION);
 }
 
+/** Proveedores externos que hoy recibirían datos (configurados y no deshabilitados): los que se enseñan al pedir permiso. */
+export function activeProviders(cfg: AiConfig = aiConfig()): ProviderId[] {
+  return (['anthropic', 'openai', 'gemini'] as const).filter((id) => Boolean(cfg.keys[id]) && !cfg.disabledProviders.includes(id));
+}
+
+/**
+ * MACROFASE 05 (I.5): a qué proveedores dio permiso el usuario. Un permiso anterior a esta lista (M04, sin proveedores
+ * reales configurados entonces) no cubre a ninguno: al activar uno, se vuelve a pedir.
+ */
+export async function consentedProvidersOf(userId: string): Promise<ProviderId[]> {
+  if (!mongoose.isValidObjectId(userId)) return [];
+  const settings = await AiSettings.findOne({ userId }).select('consent').lean();
+  const consent = settings?.consent as { granted?: boolean; version?: string; providers?: string[] } | undefined;
+  if (!consent?.granted || consent.version !== CONSENT_VERSION) return [];
+  return (consent.providers || []).filter((id): id is ProviderId => ['anthropic', 'openai', 'gemini'].includes(id));
+}
+
 export function aiGateway(): AiGateway {
   if (gateway) return gateway;
   const cfg = aiConfig();
@@ -49,12 +68,14 @@ export function aiGateway(): AiGateway {
       mock: new MockProvider(cfg.demo),
       anthropic: new AnthropicProvider({ key: cfg.keys.anthropic, version: cfg.anthropicVersion, disabled: cfg.disabledProviders.includes('anthropic') }),
       openai: new OpenAiProvider({ key: cfg.keys.openai, disabled: cfg.disabledProviders.includes('openai') }),
-      // Gemini: precios en el catálogo, adaptador pendiente (no hay proveedor que lo atienda).
+      // MACROFASE 05 (I.2): adaptador listo; sus modelos siguen deshabilitados en el catálogo y sin clave no se llama.
+      gemini: new GeminiProvider({ key: cfg.keys.gemini, disabled: cfg.disabledProviders.includes('gemini') }),
     },
     ledger: new MongoBudgetLedger(),
     usage: new MongoUsageSink(),
     entitlement: entitlementOf,
     consent: consentOf,
+    consentedProviders: consentedProvidersOf,
   });
   if (cfg.enabled && !sweeper) {
     sweeper = setInterval(() => { void sweepReservations().catch(() => undefined); }, 5 * 60_000);

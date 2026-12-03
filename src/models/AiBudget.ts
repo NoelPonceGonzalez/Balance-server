@@ -1,7 +1,7 @@
 /**
  * MACROFASE 04 (A.5) — Contadores de presupuesto (micro-USD o ejecuciones) y reservas abiertas. Los contadores
- * caducan solos (TTL) cuando su periodo ya no importa; las reservas que nadie concilia (proceso caído) se liberan
- * con `sweepReservations` al pasar su fecha de caducidad.
+ * caducan solos (TTL) cuando su periodo ya no importa; las reservas que nadie concilia (proceso caído) pasan a
+ * «inciertas» con `sweepReservations` (no se liberan: el proveedor pudo cobrar) y se concilian a mano.
  */
 import mongoose from 'mongoose';
 
@@ -21,8 +21,13 @@ const ReservationSchema = new mongoose.Schema(
     userId: { type: String, required: true },
     keys: { type: [{ key: String, amount: Number, unit: String, _id: false }], default: [] },
     micro: { type: Number, required: true },
-    status: { type: String, enum: ['held', 'settled', 'released'], default: 'held' },
+    status: { type: String, enum: ['held', 'settled', 'released', 'uncertain', 'reconciled'], default: 'held' },
     expiresAt: { type: Date, required: true },
+    /** MACROFASE 05 (I.6): por qué quedó incierta y cómo se concilió. */
+    reason: { type: String, default: null },
+    uncertainAt: { type: Date, default: null },
+    reconciledAt: { type: Date, default: null },
+    actualMicro: { type: Number, default: null },
   },
   { timestamps: true, versionKey: false },
 );

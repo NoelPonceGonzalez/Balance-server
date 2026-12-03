@@ -7,6 +7,7 @@ import type { AiGateway } from '../gateway.js';
 import type { AiMessage, AiPart } from '../types.js';
 import { selectTools, ungroundedNumbers } from '../context/grounding.js';
 import { runTool, SnapshotCache, toolSpecs } from '../context/tools.js';
+import { compactToolResult } from '../context/compact.js';
 import type { FinanceSource, ToolResult } from '../context/types.js';
 import { guard } from './policy.js';
 import { ASSISTANT_SYSTEM } from './prompts.js';
@@ -111,7 +112,7 @@ export async function ask(input: AskInput): Promise<AskResult> {
       const outcome = await runTool(ctx, call.name, call.input, cache);
       input.onEvent?.({ type: 'tool', name: call.name, title: outcome.result?.title ?? null, ok: outcome.ok });
       if (outcome.ok && outcome.result) results.push(outcome.result);
-      resultParts.push({ type: 'tool_result', id: call.id, name: call.name, content: JSON.stringify(outcome.ok ? outcome.result : { error: outcome.error }), isError: !outcome.ok });
+      resultParts.push({ type: 'tool_result', id: call.id, name: call.name, content: outcome.ok ? compactToolResult(outcome.result) : JSON.stringify({ error: outcome.error }), isError: !outcome.ok });
     }
     messages.push({ role: 'assistant', content: callParts }, { role: 'user', content: resultParts });
   }

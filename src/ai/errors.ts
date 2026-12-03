@@ -36,6 +36,11 @@ export class AiError extends Error {
   code: AiErrorCode;
   /** Detalle técnico solo para el registro del servidor (nunca al cliente). */
   detail: string | null;
+  /**
+   * MACROFASE 05 (I.6): el proveedor contestó con un estado HTTP de error (no hubo generación que cobrar). Si es
+   * false y la petición ya salió, el proveedor pudo cobrar: la reserva no se libera, queda como incierta.
+   */
+  received = false;
   constructor(code: AiErrorCode, detail: string | null = null) {
     super(MESSAGE[code]);
     this.code = code;

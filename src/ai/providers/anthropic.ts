@@ -3,8 +3,10 @@
  * herramientas. Contrato comprobado el 2026-12-02 en https://platform.claude.com/docs/en/api/messages: campos de uso
  * (input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens), motivos de parada (end_turn,
  * max_tokens, tool_use, refusal…) y eventos de streaming (message_start, content_block_start/delta/stop,
- * message_delta, message_stop; deltas text_delta e input_json_delta). La cabecera de versión es configurable
- * (AI_ANTHROPIC_VERSION) porque la página revisada no la mostraba: verificar al activar.
+ * message_delta, message_stop; deltas text_delta e input_json_delta). Cabecera de versión: MACROFASE 05 (I.2) comprobó
+ * el 2026-12-03 en https://platform.claude.com/docs/en/api/versioning que la última es 2026-10-21 (se recomienda la
+ * última); los cambios incompatibles (migration-2026-10-21: sin temperature/top_p/top_k, documentos solo en mensajes
+ * del usuario, sin citas en mensajes del usuario) no afectan a este adaptador. Configurable con AI_ANTHROPIC_VERSION.
  * Sin clave no está configurado y nunca se llama. Las pruebas inyectan `fetch`.
  */
 import { AiError } from '../errors.js';
@@ -50,14 +52,20 @@ export class AnthropicProvider implements AiProvider {
   async generate(request: ProviderRequest, onEvent?: (event: StreamEvent) => void): Promise<ProviderResult> {
     if (!this.configured()) throw new AiError('not_configured', 'anthropic sin clave');
     const stream = request.stream && Boolean(onEvent);
+    const systemText = request.schema
+      ? `${request.system}\n\nResponde solo con un objeto JSON que cumpla este esquema, sin texto alrededor:\n${JSON.stringify(request.schema)}`
+      : request.system;
+    // MACROFASE 05 (I.4): con `cacheStatic`, la parte fija (herramientas e instrucciones) se marca para la caché de
+    // 5 minutos (cache_control ephemeral; 2 de los 4 puntos permitidos). Por debajo del mínimo del modelo no se cachea
+    // y no hay error. Sin temperature/top_p/top_k ni documentos o citas: compatible con 2023-06-01 y 2026-10-21.
+    const cache = request.cacheStatic ? { cache_control: { type: 'ephemeral' } } : {};
+    const tools = request.tools?.map((tool, index, all) => ({ name: tool.name, description: tool.description, input_schema: tool.parameters, ...(index === all.length - 1 ? cache : {}) }));
     const body = {
       model: request.model,
       max_tokens: request.maxOutputTokens,
-      system: request.schema
-        ? `${request.system}\n\nResponde solo con un objeto JSON que cumpla este esquema, sin texto alrededor:\n${JSON.stringify(request.schema)}`
-        : request.system,
+      system: request.cacheStatic ? [{ type: 'text', text: systemText, ...cache }] : systemText,
       messages: toAnthropic(request.messages),
-      ...(request.tools?.length ? { tools: request.tools.map((tool) => ({ name: tool.name, description: tool.description, input_schema: tool.parameters })) } : {}),
+      ...(tools?.length ? { tools } : {}),
       ...(stream ? { stream: true } : {}),
     };
     const response = await this.fetcher(URL, {

@@ -26,7 +26,8 @@ export interface UsageRecord {
   /** Tokens medidos por el proveedor (true) o estimados por Balance (false, p. ej. al cancelar sin uso informado). */
   measured: boolean;
   latencyMs: number;
-  status: 'ok' | 'error' | 'cancelled';
+  /** uncertain: pudo cobrarse sin saberse cuánto (se reservó el peor caso). */
+  status: 'ok' | 'error' | 'cancelled' | 'uncertain';
   error: AiErrorCode | null;
   demo: boolean;
 }

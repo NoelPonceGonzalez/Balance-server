@@ -22,7 +22,7 @@ const AiUsageSchema = new mongoose.Schema(
     reportedMicro: { type: Number, default: null },
     measured: { type: Boolean, default: true },
     latencyMs: { type: Number, default: 0 },
-    status: { type: String, enum: ['ok', 'error', 'cancelled'], required: true },
+    status: { type: String, enum: ['ok', 'error', 'cancelled', 'uncertain'], required: true },
     error: { type: String, default: null },
     demo: { type: Boolean, default: false },
   },

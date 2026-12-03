@@ -9,7 +9,7 @@
  *   AI_FEATURES_DISABLED=assistant,… apaga funcionalidades concretas
  *   AI_MODELS_ENABLED=claude-opus,… habilita modelos que vienen deshabilitados en el catálogo
  *   ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY   credenciales (solo servidor)
- *   AI_ANTHROPIC_VERSION            cabecera anthropic-version (por defecto 2023-06-01)
+ *   AI_ANTHROPIC_VERSION            cabecera anthropic-version (por defecto 2026-10-21, la última documentada)
  *   AI_LIMITS='{"userDailyUsd":0.1,…}'  sustituye límites (ver DEFAULT_LIMITS)
  *   AI_TIMEOUT_MS                   tiempo máximo por llamada (por defecto 30000)
  *   AI_DEV_PLAN=intelligence        plan para todos los usuarios FUERA de producción (pruebas locales)
@@ -102,7 +102,7 @@ export function readAiConfig(env: Record<string, string | undefined> = process.e
     disabledFeatures: list(env.AI_FEATURES_DISABLED).filter((item): item is Feature => (FEATURES as readonly string[]).includes(item)),
     enabledModels: list(env.AI_MODELS_ENABLED),
     keys: { anthropic: key('ANTHROPIC_API_KEY'), openai: key('OPENAI_API_KEY'), gemini: key('GEMINI_API_KEY') },
-    anthropicVersion: env.AI_ANTHROPIC_VERSION?.trim() || '2023-06-01',
+    anthropicVersion: env.AI_ANTHROPIC_VERSION?.trim() || '2026-10-21',
     limits: limitsFrom(env.AI_LIMITS),
     timeoutMs: Math.min(120_000, Math.max(2_000, Number(env.AI_TIMEOUT_MS) || 30_000)),
     // Nunca en producción: allí el plan sale del registro de cada usuario.

@@ -1,8 +1,10 @@
 /**
  * MACROFASE 04 (A.5) — Presupuestos con reserva previa. Antes de cada llamada de pago se reserva el peor caso en todos
  * los ámbitos a la vez (usuario/día, usuario/mes, usuario+funcionalidad/día, global/día, global/mes y ejecuciones del
- * usuario al día); si alguno no cabe, no se reserva nada y no se llama. Al terminar se concilia con el coste real; si
- * la llamada falla o se cancela, se libera lo no consumido. Dos peticiones simultáneas no pueden pasar ambas un límite.
+ * usuario al día); si alguno no cabe, no se reserva nada y no se llama. Al terminar se concilia con el coste real. Solo
+ * se libera si el proveedor contestó con un error (no generó nada); si pudo cobrar sin saberse cuánto (corte, tiempo
+ * agotado, cancelación), la reserva queda incierta con el peor caso hasta conciliarla (MACROFASE 05, I.6). Dos
+ * peticiones simultáneas no pueden pasar ambas un límite.
  *
  * `BudgetLedger` es la interfaz; aquí está la implementación en memoria (pruebas y un solo proceso). La de MongoDB
  * (store-mongo.ts) hace lo mismo con incrementos condicionales atómicos.
@@ -34,6 +36,13 @@ export interface BudgetLedger {
   settle(id: string, actualMicro: number): Promise<void>;
   /** Devuelve todo lo reservado (la llamada no llegó a consumir). */
   release(id: string): Promise<void>;
+  /**
+   * MACROFASE 05 (I.6): la llamada pudo cobrarse pero no se sabe cuánto (corte de red, tiempo agotado, cancelación o
+   * flujo interrumpido). Se queda todo lo reservado (el peor caso) y la reserva pasa a «incierta» hasta conciliarla.
+   */
+  hold(id: string, reason: string): Promise<void>;
+  /** Concilia una reserva incierta con el coste confirmado (p. ej. el del panel del proveedor). */
+  reconcile(id: string, actualMicro: number): Promise<boolean>;
   /** Consumo actual del usuario (micro-USD) para mostrar lo disponible. */
   usage(userId: string, day: string, month: string): Promise<{ day: number; month: number; runs: number }>;
 }
@@ -94,6 +103,32 @@ export class MemoryBudgetLedger implements BudgetLedger {
     this.held.delete(id);
     // La ejecución se devuelve también: no llegó a hacerse.
     for (const row of held.keys) this.used.set(row.key, Math.max(0, (this.used.get(row.key) ?? 0) - row.amount));
+  }
+
+  private uncertain = new Map<string, Held & { reason: string }>();
+
+  async hold(id: string, reason: string): Promise<void> {
+    const held = this.held.get(id);
+    if (!held) return;
+    this.held.delete(id);
+    this.uncertain.set(id, { ...held, reason });
+  }
+
+  async reconcile(id: string, actualMicro: number): Promise<boolean> {
+    const held = this.uncertain.get(id);
+    if (!held) return false;
+    this.uncertain.delete(id);
+    const delta = Math.max(0, Math.ceil(actualMicro)) - held.micro;
+    for (const row of held.keys) {
+      if (row.unit === 'runs') continue;
+      this.used.set(row.key, Math.max(0, (this.used.get(row.key) ?? 0) + delta));
+    }
+    return true;
+  }
+
+  /** Solo pruebas: reservas inciertas. */
+  uncertainIds() {
+    return [...this.uncertain.keys()];
   }
 
   async usage(userId: string, day: string, month: string) {

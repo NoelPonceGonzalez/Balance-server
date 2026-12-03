@@ -12,14 +12,17 @@ export type FetchLike = (url: string, init: { method: string; headers: Record<st
   body?: ReadableStream<Uint8Array> | null;
 }>;
 
+/** Error a partir de una respuesta HTTP de error ya recibida (marcada `received`: ese intento no generó nada). */
 export function httpError(status: number, detail: string): AiError {
-  if (status === 429) return new AiError('rate_limited', detail);
-  if (status === 408 || status === 504) return new AiError('timeout', detail);
-  if (status === 400 || status === 404 || status === 422) return new AiError('bad_request', detail);
-  if (status === 413) return new AiError('too_large', detail);
-  if (status === 401 || status === 403) return new AiError('not_configured', detail);
-  if (status >= 500) return new AiError('provider_unavailable', detail);
-  return new AiError('provider_error', detail);
+  const error = status === 429 ? new AiError('rate_limited', detail)
+    : status === 408 || status === 504 ? new AiError('timeout', detail)
+      : status === 400 || status === 404 || status === 422 ? new AiError('bad_request', detail)
+        : status === 413 ? new AiError('too_large', detail)
+          : status === 401 || status === 403 ? new AiError('not_configured', detail)
+            : status >= 500 ? new AiError('provider_unavailable', detail)
+              : new AiError('provider_error', detail);
+  error.received = true;
+  return error;
 }
 
 /** Lee un cuerpo SSE y entrega cada evento `{ event, data }`. */

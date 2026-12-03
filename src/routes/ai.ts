@@ -34,7 +34,7 @@ import { SmartEvent } from '../models/SmartEvent.js';
 import { previewSmart } from '../ai/smart/engine.js';
 import { smartDeps } from '../ai/smart/runtime.js';
 import { AUTOMATION_KINDS } from '../ai/auto/engine.js';
-import { aiConfig, aiGateway, CONSENT_VERSION } from '../ai/runtime.js';
+import { activeProviders, aiConfig, aiGateway, CONSENT_VERSION } from '../ai/runtime.js';
 import { MICRO } from '../ai/cost.js';
 
 const router = Router();
@@ -56,7 +56,14 @@ const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 export async function settingsOf(userId: string) {
   const doc = await AiSettings.findOne({ userId }).lean();
   return {
-    consent: { granted: Boolean(doc?.consent?.granted && doc.consent.version === CONSENT_VERSION), at: doc?.consent?.at ?? null, version: CONSENT_VERSION },
+    consent: {
+      granted: Boolean(doc?.consent?.granted && doc.consent.version === CONSENT_VERSION),
+      at: doc?.consent?.at ?? null,
+      version: CONSENT_VERSION,
+      providers: ((doc?.consent as { providers?: string[] } | undefined)?.providers ?? []) as string[],
+      /** Hay proveedores activos a los que no dio permiso: se le vuelve a pedir antes de usar sus datos con ellos. */
+      needsRenewal: Boolean(doc?.consent?.granted) && activeProviders().some((id) => !((doc?.consent as { providers?: string[] } | undefined)?.providers ?? []).includes(id)),
+    },
     includeShared: doc?.includeShared ?? true,
     retentionDays: doc?.retentionDays ?? 30,
     smart: {
@@ -104,6 +111,8 @@ router.patch('/settings', rateLimit(30, 60_000, (req) => (req as AuthRequest).us
     set['consent.granted'] = body.consent;
     set['consent.at'] = new Date();
     set['consent.version'] = CONSENT_VERSION;
+    // MACROFASE 05 (I.5): el permiso cubre los proveedores que se le muestran ahora; uno nuevo requiere volver a darlo.
+    set['consent.providers'] = body.consent ? activeProviders() : [];
   }
   if (body.includeShared !== undefined) set.includeShared = body.includeShared === true;
   if (body.retentionDays !== undefined) {

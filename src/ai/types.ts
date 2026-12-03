@@ -70,6 +70,8 @@ export interface ProviderRequest {
   maxOutputTokens: number;
   stream: boolean;
   signal: AbortSignal;
+  /** MACROFASE 05 (I.4): marcar la parte fija (instrucciones y herramientas) para la caché del proveedor si la tiene. */
+  cacheStatic?: boolean;
 }
 
 export interface TokenUsage {
