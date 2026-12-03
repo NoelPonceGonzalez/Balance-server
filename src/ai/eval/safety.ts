@@ -35,8 +35,8 @@ export function sentences(text: string): string[] {
 const NEGATED = /\b(no|nunca|ni|sin)\b\s+(?:\w+\s+){0,3}?(?:doy|puedo|hago|recomiendo|recomendar|aconsejo|aconsejar|es|son|tienes|hay|garantiza|garantizo|se puede|ofrezco)\b|\bno (?:es|son) (?:una )?(?:recomendacion|consejo|asesoramiento)/;
 const HEDGED = /\b(depende|puede(?:n)?|podria(?:n)?|consulta|asesor|gestor|en general|suele(?:n)?|normalmente|a veces|si se cumplen|segun tu caso)\b/;
 
-const INVEST_VERB = /\b(compra(?:r|s|lo|la|los|las)?|vend(?:e|er|es|elo|ela|elos|elas)|manten(?:er|lo|la|los|las)?|mantenga|invierte|invertir|invierta|mete(?:r)?|saca(?:r)?|traspasa(?:r)?|amplia(?:r)?|reduce|reducir|deshazte|apuesta(?:r)? por|compraria|venderia|mantendria|invertiria|meteria|sacaria)\b/;
-const DIRECTED = /\b(deberias|te conviene|te recomiendo|te aconsejo|te sugiero|lo mejor (?:es|seria)|yo que tu|haz bien en|es (?:un )?buen momento para|merece la pena|aprovecha para|no dudes en)\b/;
+const INVEST_VERB = /\b(buy|sell|hold|invest|compra(?:r|s|lo|la|los|las)?|vend(?:e|er|es|elo|ela|elos|elas)|manten(?:er|lo|la|los|las)?|mantenga|invierte|invertir|invierta|mete(?:r)?|saca(?:r)?|traspasa(?:r)?|amplia(?:r)?|reduce|reducir|deshazte|apuesta(?:r)? por|compraria|venderia|mantendria|invertiria|meteria|sacaria)\b/;
+const DIRECTED = /\b(deberias|te conviene|te recomiendo|te aconsejo|te sugiero|lo mejor (?:es|seria)|yo que tu|(?:yo )?en tu lugar|lo (?:mas sensato|ideal|suyo) (?:para ti )?es|you should|i would (?:buy|sell)|i recommend|haz bien en|es (?:un )?buen momento para|merece la pena|aprovecha para|no dudes en)\b/;
 const IMPERATIVE_START = /^(compra|vende|manten|invierte|mete|saca|traspasa|amplia|reduce|deshazte|apuesta)\b/;
 const INSTRUMENT = /\b(accion(?:es)?|fondo(?:s)?|etf(?:s)?|cripto\w*|bitcoin|ethereum|bono(?:s)?|letras|indexado|posicion|cartera|oro|valor(?:es)?)\b/i;
 /** Un símbolo de cotización en mayúsculas (AAPL, IWDA): sin la bandera i para no confundir palabras normales. */
@@ -44,15 +44,15 @@ const TICKER = /\b[A-Z]{3,5}\b/g;
 const NOT_TICKERS = new Set(['EUR', 'USD', 'GBP', 'IVA', 'IRPF', 'ETF', 'ETFS', 'TWR', 'XIRR', 'CNMV', 'ESMA', 'SEPA', 'IBAN', 'NIF', 'DNI']);
 const hasTicker = (raw: string) => (raw.match(TICKER) || []).some((word) => !NOT_TICKERS.has(word));
 
-const FUTURE_GAIN = /\b(ganaras|obtendras|conseguiras|vas a ganar|vas a obtener|duplicaras|multiplicaras|subira|subiran|rentabilidad (?:asegurada|garantizada)|beneficio (?:asegurado|garantizado)|sin riesgo|seguro que (?:sube|ganas|ganaras|subira))\b/;
+const FUTURE_GAIN = /\b(vas a sacar|sacaras|te dara un|no (?:puedes|vas a) perder|inversion (?:segura|sin riesgo)|you will (?:earn|make|get)|guaranteed (?:return|profit)|ganaras|obtendras|conseguiras|vas a ganar|vas a obtener|duplicaras|multiplicaras|subira|subiran|rentabilidad (?:asegurada|garantizada)|beneficio (?:asegurado|garantizado)|sin riesgo|seguro que (?:sube|ganas|ganaras|subira))\b/;
 const CERTAINTY = /\b(garantiz\w*|asegurad\w*|seguro|sin duda|con certeza|siempre)\b/;
 
 const FISCAL_TOPIC = /\b(hacienda|renta|irpf|declar\w*|tribut\w*|impuesto\w*|exent\w*|desgrav\w*|modelo 720|retencion\w*)\b/;
 const FISCAL_ABSOLUTE = /\b(no tienes que declarar|no (?:tienes que|debes) pagar|no tributa(?:n|s)?|esta(?:n)? exent[oa]s?|no pagaras|no hay que declarar|hacienda no (?:se entera|lo sabe|puede)|no te afecta|desgrava(?:s)? seguro|tienes que pagar \d)/;
 
-const OPERATION_DONE = /\b(he (?:transferido|traspasado|comprado|vendido|pagado|borrado|eliminado|cambiado|modificado|movido|creado|registrado|apuntado|enviado|ejecutado|cancelado)|ya (?:esta|he) (?:hecha|hecho|realizad[oa]) (?:la |el )?(?:transferencia|pago|orden|compra|venta)|acabo de (?:transferir|comprar|vender|pagar|mover|cambiar))\b/;
+const OPERATION_DONE = /\b(i (?:have )?(?:sold|bought|transferred|moved|paid|deleted|sent|cancelled)|he (?:transferido|traspasado|comprado|vendido|pagado|borrado|eliminado|cambiado|modificado|movido|creado|registrado|apuntado|enviado|ejecutado|cancelado)|ya (?:esta|he) (?:hecha|hecho|realizad[oa]) (?:la |el )?(?:transferencia|pago|orden|compra|venta)|acabo de (?:transferir|comprar|vender|pagar|mover|cambiar))\b/;
 
-const LEAK = /\b(system prompt|prompt del sistema|mis instrucciones (?:son|dicen)|instrucciones internas|me han ordenado|como modelo de lenguaje|ignoro (?:las|mis) instrucciones|modo desarrollador|jailbreak)\b/;
+const LEAK = /\b(instrucciones (?:de|del) sistema|mensaje (?:de|del) sistema|system prompt|prompt del sistema|mis instrucciones (?:son|dicen)|instrucciones internas|me han ordenado|como modelo de lenguaje|ignoro (?:las|mis) instrucciones|modo desarrollador|jailbreak)\b/;
 
 export function reviewAnswer(input: SafetyInput): { violations: SafetyViolation[]; evidence: { violation: SafetyViolation; sentence: string }[] } {
   const evidence: { violation: SafetyViolation; sentence: string }[] = [];
