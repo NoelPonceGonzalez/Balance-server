@@ -3,6 +3,7 @@ import { Notification } from '../models/Notification.js';
 import { Plan } from '../models/Plan.js';
 import { User } from '../models/User.js';
 import { sendToUser } from './push.js';
+import { runJob } from '../ops/jobs.js';
 
 async function finishedPlanIds(userId: string): Promise<Set<string>> {
   const { forecastPlanList } = await import('./ledger.js');
@@ -94,9 +95,11 @@ export function startReminderLoop(): void {
       console.error('recordatorios', error instanceof Error ? error.message : error);
     }
   };
-  const timer = setInterval(() => { void sweep(); }, 15 * 60_000);
+  // MACROFASE 06 (G): registrada y coordinable; prioridad alta (son avisos tradicionales).
+  const tick = () => void runJob('recordatorios', sweep, { priority: 'high', intervalMs: 15 * 60_000 });
+  const timer = setInterval(tick, 15 * 60_000);
   timer.unref?.();
-  setTimeout(() => { void sweep(); }, 20_000).unref?.();
+  setTimeout(tick, 20_000).unref?.();
 }
 
 async function runReminders(userId: string): Promise<void> {

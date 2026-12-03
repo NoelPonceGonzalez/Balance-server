@@ -21,6 +21,7 @@ import { runSmart, type SmartDeps, type SmartStore } from './engine.js';
 import { cached } from '../cache.js';
 import { smartExtra } from '../auto/smart-extra.js';
 import { automationPrefs, loadAutoData } from '../auto/runtime.js';
+import { runJob } from '../../ops/jobs.js';
 
 const isDuplicate = (error: unknown) => (error as { code?: number })?.code === 11000;
 
@@ -143,11 +144,9 @@ export async function smartSweep(deps: SmartDeps = smartDeps()): Promise<{ users
 
 export function startSmartLoop(): void {
   if (process.env.SMART_NOTICES_DISABLED === 'true') return;
-  const tick = () => {
-    void smartSweep()
-      .then((out) => { if (out.users) console.log(`avisos inteligentes: ${out.users} usuarios, ${out.sent} enviados, ${out.errors} errores, ${out.ms} ms`); })
-      .catch((error) => console.error('avisos inteligentes', error instanceof Error ? error.message : error));
-  };
+  // MACROFASE 06 (G): prioridad baja: espera a que terminen mercado y recordatorios antes de empezar.
+  const tick = () => void runJob('avisos-inteligentes', () => smartSweep()
+    .then((out) => { if (out.users) console.log(`avisos inteligentes: ${out.users} usuarios, ${out.sent} enviados, ${out.errors} errores, ${out.ms} ms`); }), { priority: 'low', intervalMs: SMART_INTERVAL_MS });
   const timer = setInterval(tick, SMART_INTERVAL_MS);
   timer.unref?.();
   setTimeout(tick, 90_000).unref?.();

@@ -7,6 +7,8 @@ import crypto from 'crypto';
 import { config, isCorsOriginAllowed, security } from './config/env.js';
 import { HttpError, ipKey, rateLimit, useRateStore } from './http.js';
 import { MongoRateStore } from './ops/rate-store-mongo.js';
+import { useLeaseStore } from './ops/jobs.js';
+import { MongoLeaseStore } from './ops/lease-mongo.js';
 import authRoutes from './routes/auth.js';
 import accountRoutes from './routes/accounts.js';
 import holdingRoutes from './routes/holdings.js';
@@ -132,6 +134,8 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
 
 const start = async () => {
   await connectDB();
+  // MACROFASE 06 (G): con varias instancias, cada proceso periódico corre en una sola (lease en MongoDB).
+  if (security.jobsCoordination) useLeaseStore(new MongoLeaseStore());
   startMarketLoop();
   startReminderLoop();
   // MACROFASE 04: avisos inteligentes (solo quien los activa), en su propio bucle: no retrasa los tradicionales.

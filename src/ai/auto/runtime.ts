@@ -14,6 +14,7 @@ import { userToday } from '../../services/wealth.js';
 import { requireIndexes } from '../../services/required-indexes.js';
 import { shiftMonth, monthBounds } from '../../domain/personal-finance.js';
 import { AUTO_RULES_VERSION, AUTOMATION_KINDS, runAutomation, runBatch, type AutoData, type AutomationPrefs, type AutomationStore } from './engine.js';
+import { runJob } from '../../ops/jobs.js';
 
 const oid = (userId: string) => new mongoose.Types.ObjectId(userId);
 const SUGGESTION_TTL_DAYS = 120;
@@ -145,11 +146,9 @@ export async function automationSweep(batch = 200, concurrency = 2) {
 
 export function startAutomationLoop(): void {
   if (process.env.AUTOMATION_DISABLED === 'true') return;
-  const tick = () => {
-    void automationSweep()
-      .then((out) => { if (out.users) console.log(`automatización: ${out.users} usuarios, ${out.ok} evaluados, ${out.skipped} sin cambios, ${out.errors} errores`); })
-      .catch((error) => console.error('automatización', error instanceof Error ? error.message : error));
-  };
+  // MACROFASE 06 (G): prioridad baja (no retrasa los avisos tradicionales).
+  const tick = () => void runJob('automatizacion', () => automationSweep()
+    .then((out) => { if (out.users) console.log(`automatización: ${out.users} usuarios, ${out.ok} evaluados, ${out.skipped} sin cambios, ${out.errors} errores`); }), { priority: 'low', intervalMs: AUTOMATION_INTERVAL_MS });
   const timer = setInterval(tick, AUTOMATION_INTERVAL_MS);
   timer.unref?.();
   setTimeout(tick, 120_000).unref?.();

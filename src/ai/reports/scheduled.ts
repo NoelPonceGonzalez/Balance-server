@@ -12,6 +12,7 @@ import { aiGateway } from '../runtime.js';
 import { generateReport, storeReport } from './runtime.js';
 import { enrichSummary, type SummaryRunner } from './summary.js';
 import { summariesSweep, type SummaryFrequency, type SummaryStore } from './sweep.js';
+import { runJob } from '../../ops/jobs.js';
 
 export { dueReport, summariesSweep } from './sweep.js';
 
@@ -59,19 +60,13 @@ export const mongoSummaryStore: SummaryStore = {
   },
 };
 
-let running = false;
 export const SUMMARY_INTERVAL_MS = 3 * 60 * 60_000;
 
 export function startSummaryLoop(): void {
   if (process.env.SUMMARIES_DISABLED === 'true') return;
-  const tick = () => {
-    if (running) return;
-    running = true;
-    void summariesSweep(mongoSummaryStore)
-      .then((out) => { if (out.created || out.errors) console.log(`resúmenes: ${out.created} nuevos, ${out.existing} ya hechos, ${out.enriched} redactados con IA, ${out.errors} errores`); })
-      .catch((error) => console.error('resúmenes', error instanceof Error ? error.message : error))
-      .finally(() => { running = false; });
-  };
+  // MACROFASE 06 (G): sin solapes (runJob) y con prioridad baja.
+  const tick = () => void runJob('resumenes', () => summariesSweep(mongoSummaryStore)
+    .then((out) => { if (out.created || out.errors) console.log(`resúmenes: ${out.created} nuevos, ${out.existing} ya hechos, ${out.enriched} redactados con IA, ${out.errors} errores`); }), { priority: 'low', intervalMs: SUMMARY_INTERVAL_MS });
   const timer = setInterval(tick, SUMMARY_INTERVAL_MS);
   timer.unref?.();
   setTimeout(tick, 180_000).unref?.();

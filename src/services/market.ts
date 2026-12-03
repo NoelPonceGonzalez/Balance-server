@@ -36,6 +36,7 @@ import { checkAssetEvents } from './asset-events.js';
 import { checkSkinWatches, checkTrackedListings } from './csfloat-listings.js';
 import { withMoves } from './story.js';
 import { CATALOG, CATALOG_GROUPS, isRawValue, movers } from '../domain/catalog.js';
+import { runJob } from '../ops/jobs.js';
 
 const UA = 'Mozilla/5.0';
 const FRESH_MS = 45_000;
@@ -923,13 +924,12 @@ export async function ensureFresh() {
 }
 
 export function startMarketLoop() {
-  const timer = setInterval(() => {
-    void refreshMarket();
-  }, 60_000);
+  // MACROFASE 06 (G): misma vuelta cada minuto, ahora registrada (duración, fallos) y, si se activa
+  // JOBS_COORDINATION, solo en la instancia que tiene el lease. Prioridad alta: nunca espera a otros procesos.
+  const tick = () => void runJob('mercado', refreshMarket, { priority: 'high', intervalMs: 60_000 });
+  const timer = setInterval(tick, 60_000);
   timer.unref?.();
-  setTimeout(() => {
-    void refreshMarket();
-  }, 2_000).unref?.();
+  setTimeout(tick, 2_000).unref?.();
 }
 
 export async function attachQuote(userId: string, holdingId: string, source: QuoteSource, externalId: string) {
