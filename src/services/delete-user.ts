@@ -25,6 +25,14 @@ import { InsightRecord, InvestorProfile } from '../models/AiInvest.js';
 import { AiSuggestion, AutomationState, ClassificationRule, ReportSnapshot } from '../models/AiAuto.js';
 import { AiAdminLog } from '../models/AiAdmin.js';
 import { invalidateUser } from '../ai/cache.js';
+import { Follow } from '../models/Follow.js';
+import { IdempotencyRecord } from '../models/IdempotencyRecord.js';
+import { LimitOrder } from '../models/LimitOrder.js';
+import { PushSub } from '../models/PushSub.js';
+import { Receipt } from '../models/Receipt.js';
+import { SkinWatch } from '../models/SkinWatch.js';
+import { Watch } from '../models/Watch.js';
+import { AuthSession } from '../models/AuthSession.js';
 
 export async function deleteUserData(userId: string): Promise<void> {
   const mine = { userId };
@@ -60,6 +68,17 @@ export async function deleteUserData(userId: string): Promise<void> {
     AiUsage.deleteMany(mine),
     AiReservation.deleteMany({ userId: String(userId) }),
     AiBudgetCounter.deleteMany({ key: { $regex: `^u:${String(userId).replace(/[^a-f0-9]/gi, '')}:` } }),
+    // MACROFASE 06 (J.4): colecciones que el borrado no cubría. Las fotos de tiques, las suscripciones push del
+    // dispositivo, las órdenes límite pendientes (que si no podrían seguir ejecutándose), los activos seguidos,
+    // las vigilancias, las respuestas guardadas de escrituras recientes y las sesiones de dispositivo.
+    Receipt.deleteMany(mine),
+    PushSub.deleteMany(mine),
+    LimitOrder.deleteMany(mine),
+    Follow.deleteMany(mine),
+    Watch.deleteMany(mine),
+    SkinWatch.deleteMany(mine),
+    IdempotencyRecord.deleteMany(mine),
+    AuthSession.deleteMany(mine),
     // MACROFASE 05 (J/M): el registro de administración se conserva (auditoría) pero sin identificar a la persona.
     AiAdminLog.updateMany({ target: String(userId) }, { $set: { target: '(cuenta eliminada)' } }),
   ]);

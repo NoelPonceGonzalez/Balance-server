@@ -8,6 +8,7 @@ import { Snapshot } from '../models/Snapshot.js';
 import { User } from '../models/User.js';
 import { authenticateToken, requireGate, type AuthRequest } from '../middleware/auth.js';
 import { asyncRoute, concurrencyLimit, HttpError, rateLimit } from '../http.js';
+import { buildPersonalExport } from '../services/personal-export.js';
 
 const router = Router();
 
@@ -42,6 +43,20 @@ router.get(
       snapshots,
       extras,
     });
+  }),
+);
+
+/** MACROFASE 06 (J.3): exportación personal completa (portabilidad). Mismos límites que la copia. */
+router.get(
+  '/personal',
+  authenticateToken,
+  requireGate,
+  ...exportLimits,
+  asyncRoute(async (req, res) => {
+    const userId = (req as AuthRequest).userId;
+    if (!userId) throw new HttpError(401, 'La sesión no es válida.');
+    res.setHeader('Content-Disposition', 'attachment; filename="balance-mis-datos.json"');
+    res.json(await buildPersonalExport(userId));
   }),
 );
 

@@ -13,6 +13,8 @@ import { errorCode, onJobFailure } from './ops/jobs.js';
 import { MongoRateStore } from './ops/rate-store-mongo.js';
 import { useLeaseStore } from './ops/jobs.js';
 import { MongoLeaseStore } from './ops/lease-mongo.js';
+import { applyRetention, retentionPolicy } from './privacy/retention.js';
+import { runJob } from './ops/jobs.js';
 import authRoutes from './routes/auth.js';
 import accountRoutes from './routes/accounts.js';
 import holdingRoutes from './routes/holdings.js';
@@ -188,6 +190,13 @@ const start = async () => {
   startAutomationLoop();
   startSummaryLoop();
   startSkinportFeed();
+  // MACROFASE 06 (J.5): retención configurable (sin variables no hace nada). Una vez al día, prioridad baja.
+  const retention = retentionPolicy(process.env);
+  if (retention.notificationsDays || retention.adminLogDays) {
+    const sweep = () => void runJob('retencion', () => applyRetention(retention), { priority: 'low', intervalMs: 24 * 60 * 60_000 });
+    setInterval(sweep, 24 * 60 * 60_000).unref?.();
+    setTimeout(sweep, 10 * 60_000).unref?.();
+  }
   // MACROFASE 06 (C): HOST configurable (0.0.0.0 por defecto, como hasta ahora; 127.0.0.1 detrás de un proxy HTTPS).
   const server = app.listen(config.port, security.host, () => {
     console.log(`✅ Patrimonio API en http://${security.host}:${config.port}`);
