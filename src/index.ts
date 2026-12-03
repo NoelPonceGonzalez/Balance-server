@@ -15,6 +15,7 @@ import { useLeaseStore } from './ops/jobs.js';
 import { MongoLeaseStore } from './ops/lease-mongo.js';
 import { applyRetention, retentionPolicy } from './privacy/retention.js';
 import adminRoutes from './security/admin-api.js';
+import { commercialCheck } from './market/providers.js';
 import { runJob } from './ops/jobs.js';
 import authRoutes from './routes/auth.js';
 import accountRoutes from './routes/accounts.js';
@@ -180,6 +181,12 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
   logEvent({ svc: 'api', op: 'error', rid: res.locals.rid, code: errorCode(err), where });
   res.status(500).json({ error: 'Error interno del servidor.', rid: res.locals.rid });
 });
+
+// MACROFASE 06 (N): en modo comercial no se arranca con fuentes de datos sin licencia comercial confirmada.
+const commercial = commercialCheck(process.env);
+if (commercial.blocking.length) {
+  throw new Error(`Modo comercial: faltan licencias de datos para ${commercial.blocking.map((b) => b.id).join(', ')} (B045).`);
+}
 
 const start = async () => {
   await connectDB();
