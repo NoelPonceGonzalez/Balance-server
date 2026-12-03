@@ -21,4 +21,7 @@ const AlertSchema = new mongoose.Schema(
 
 AlertSchema.index({ userId: 1, quoteKey: 1 }, { unique: true });
 
+// MACROFASE 06 (F): el bucle de mercado busca avisos por cotización para todos los usuarios a la vez.
+AlertSchema.index({ quoteKey: 1 });
+
 export const Alert = mongoose.model('PatAlert', AlertSchema, 'pat_alerts');

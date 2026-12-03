@@ -20,5 +20,8 @@ const NotificationSchema = new mongoose.Schema(
 );
 
 NotificationSchema.index({ userId: 1, createdAt: -1 });
+// MACROFASE 06 (F): las ofertas de anuncios se buscan por prefijo `listing:` para todos los usuarios en cada vuelta
+// del bucle de mercado; sin este índice, cada vuelta recorre todas las notificaciones. No cambia qué se avisa ni cuándo.
+NotificationSchema.index({ quoteKey: 1 });
 
 export const Notification = mongoose.model('PatNotification', NotificationSchema, 'pat_notifications');

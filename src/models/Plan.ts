@@ -294,4 +294,9 @@ const PlanSchema = new mongoose.Schema(
   { timestamps: true },
 );
 
+// MACROFASE 06 (F): los viajes compartidos se buscan por participante ($or userId / members.userId) y el bucle de
+// mercado busca planes de inversión con compras pendientes. Sin estos índices, ambas consultas recorren la colección.
+PlanSchema.index({ 'members.userId': 1 });
+PlanSchema.index({ kind: 1 });
+
 export const Plan = mongoose.model('PatPlan', PlanSchema, 'pat_plans');
