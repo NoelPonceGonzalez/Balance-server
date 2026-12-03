@@ -12,7 +12,8 @@ import { createSession, listSessions, refreshSession, revokeAllSessions, revokeS
 import { clearRefreshCookie, readCookie, REFRESH_COOKIE, refreshCookie, type SessionPolicy } from '../auth/sessions.js';
 import { verifySessionPayload, type TokenPayload } from '../auth/token-check.js';
 import { HttpError } from '../http.js';
-import { mailEnabled, sendPasswordCode } from '../services/mail.js';
+import { mailEnabled, sendPasswordCode, sendVerificationCode } from '../services/mail.js';
+import { trackEvent } from '../services/analytics.js';
 import { authenticationOptions, openWithPasskey, registrationOptions, storeRegistration } from '../services/passkey.js';
 import type { AuthenticationResponseJSON, RegistrationResponseJSON } from '@simplewebauthn/server';
 import { asText } from '../validate.js';
@@ -28,7 +29,7 @@ function attemptKey(field: 'login' | 'email') {
   };
 }
 
-function publicUser(user: { _id: unknown; name: string; username?: string | null; email: string; theme?: string; timezone?: string; lockHash?: string | null; passkey?: boolean | null }) {
+function publicUser(user: { _id: unknown; name: string; username?: string | null; email: string; theme?: string; timezone?: string; lockHash?: string | null; passkey?: boolean | null; emailVerifiedAt?: Date | null; terms?: { version?: string | null } | null }) {
   return {
     id: String(user._id),
     name: user.name,
@@ -38,6 +39,9 @@ function publicUser(user: { _id: unknown; name: string; username?: string | null
     timezone: user.timezone || 'Europe/Madrid',
     lock: Boolean(user.lockHash),
     passkey: Boolean(user.passkey),
+    // MACROFASE 08 (E): correo confirmado y versión de las condiciones aceptadas (null = ninguna).
+    emailVerified: Boolean(user.emailVerifiedAt),
+    terms: user.terms?.version || null,
   };
 }
 
@@ -151,8 +155,13 @@ router.post(
     const existing = await User.findOne({ email });
     if (existing) throw new HttpError(400, 'Ese correo ya tiene cuenta.');
     if (username && (await User.findOne({ username }))) throw new HttpError(400, 'Ese usuario ya existe.');
+    // MACROFASE 08 (E/L): versión de las condiciones aceptadas. Solo se exige con LEGAL_TERMS_REQUIRED=on, que no se
+    // activa hasta que los textos jurídicos estén revisados (B058): no se hace aceptar un borrador.
+    const terms = typeof req.body?.terms === 'string' && /^[\w.-]{1,40}$/.test(req.body.terms) ? req.body.terms : null;
+    if (process.env.LEGAL_TERMS_REQUIRED === 'on' && !terms) throw new HttpError(400, 'Para crear la cuenta hay que aceptar las condiciones.');
     const passwordHash = await bcrypt.hash(password, 12);
-    const user = await User.create({ email, name, passwordHash, ...(username ? { username } : {}) });
+    const user = await User.create({ email, name, passwordHash, ...(username ? { username } : {}), ...(terms ? { terms: { version: terms, acceptedAt: new Date() } } : {}) });
+    void trackEvent(String(user._id), 'register_completed', {});
     res.status(201).json({ ...(await issue(req, res, user)), user: publicUser(user) });
   }),
 );
@@ -525,6 +534,62 @@ router.post(
     await revokeAllSessions(String(user._id), 'password');
     await dropOtherPushDevices(String(user._id), req.body?.keepEndpoint);
     res.json({ ...(await issue(req, res, user)), user: publicUser(user) });
+  }),
+);
+
+// ─── MACROFASE 08 (E.1): verificación del correo ───────────────────────────────────────────────────
+// No bloquea el uso de la app: sirve para recuperar la cuenta y, más adelante, para la facturación.
+
+router.post(
+  '/email/code',
+  authenticateToken,
+  rateLimit(5, 15 * 60 * 1000, (req) => `email-code:${(req as AuthRequest).userId}`),
+  asyncRoute(async (req, res) => {
+    const user = await User.findById((req as AuthRequest).userId);
+    if (!user) throw new HttpError(401, 'La sesión no es válida.');
+    if (user.emailVerifiedAt) {
+      res.json({ ok: true, verified: true });
+      return;
+    }
+    const code = String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
+    user.emailCodeHash = codeHash(`verify:${String(user._id)}`, code);
+    user.emailCodeExpires = new Date(Date.now() + 15 * 60 * 1000);
+    user.emailCodeTries = 0;
+    await user.save();
+    try {
+      const delivery = await sendVerificationCode(user.email, code);
+      res.json({ ok: true, delivered: delivery.delivered, ...(delivery.devCode ? { devCode: delivery.devCode } : {}) });
+    } catch (error) {
+      user.emailCodeHash = '';
+      user.emailCodeExpires = new Date(0);
+      await user.save();
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  '/email/confirm',
+  authenticateToken,
+  rateLimit(10, 15 * 60 * 1000, (req) => `email-confirm:${(req as AuthRequest).userId}`),
+  asyncRoute(async (req, res) => {
+    const code = asText(req.body?.code, 'El código', 8).replace(/\s/g, '');
+    if (!/^\d{6}$/.test(code)) throw new HttpError(400, 'El código tiene 6 números.');
+    const user = await User.findById((req as AuthRequest).userId).select('+lockHash');
+    if (!user) throw new HttpError(401, 'La sesión no es válida.');
+    if (!user.emailCodeHash || !user.emailCodeExpires || user.emailCodeExpires.getTime() < Date.now()) throw new HttpError(400, 'El código ha caducado. Pide otro.');
+    if ((user.emailCodeTries || 0) >= 5) throw new HttpError(400, 'Demasiados intentos. Pide otro código.');
+    if (!codesMatch(codeHash(`verify:${String(user._id)}`, code), user.emailCodeHash)) {
+      user.emailCodeTries = (user.emailCodeTries || 0) + 1;
+      await user.save();
+      throw new HttpError(400, 'El código no coincide.');
+    }
+    user.emailVerifiedAt = new Date();
+    user.emailCodeHash = '';
+    user.emailCodeExpires = new Date(0);
+    user.emailCodeTries = 0;
+    await user.save();
+    res.json({ ok: true, user: publicUser(user) });
   }),
 );
 

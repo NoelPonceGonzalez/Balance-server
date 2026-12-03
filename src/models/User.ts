@@ -28,6 +28,17 @@ const UserSchema = new mongoose.Schema(
     resetCodeHash: { type: String },
     resetCodeExpires: { type: Date },
     resetCodeTries: { type: Number, default: 0 },
+    // MACROFASE 08 (E): onboarding (opcional), preferencia de analítica, términos aceptados y correo verificado.
+    onboarding: { type: mongoose.Schema.Types.Mixed, default: null },
+    analytics: { type: String, enum: ['on', 'off', null], default: null },
+    terms: {
+      version: { type: String, default: null },
+      acceptedAt: { type: Date, default: null },
+    },
+    emailVerifiedAt: { type: Date, default: null },
+    emailCodeHash: { type: String, default: '' },
+    emailCodeExpires: { type: Date, default: null },
+    emailCodeTries: { type: Number, default: 0 },
   },
   { timestamps: true },
 );

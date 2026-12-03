@@ -18,6 +18,7 @@
  */
 import { Router } from 'express';
 import mongoose from 'mongoose';
+import { requireFeature } from '../services/commerce.js';
 import { authenticateToken, requireGate, type AuthRequest } from '../middleware/auth.js';
 import { asyncRoute, HttpError, rateLimit } from '../http.js';
 import { AiSuggestion, AutomationState, ClassificationRule } from '../models/AiAuto.js';
@@ -56,20 +57,20 @@ router.get('/overview', asyncRoute(async (req, res) => {
   res.json({ prefs, state: state ? { lastRunAt: state.lastRunAt, nextRunAt: state.nextRunAt, lastResult: state.lastResult } : null, counts: Object.fromEntries(counts.map((row) => [row._id, row.n])) });
 }));
 
-router.get('/patterns', rateLimit(30, 60_000, perUser), asyncRoute(async (req, res) => {
+router.get('/patterns', requireFeature('automation'), rateLimit(30, 60_000, perUser), asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
   const [data, prefs, settings] = await Promise.all([dataOf(userId), automationPrefs(userId), settingsOf(userId)]);
   res.json({ asOf: data.today, ...patternsOf(data, prefs, settings.includeShared) });
 }));
 
-router.get('/recurring', rateLimit(30, 60_000, perUser), asyncRoute(async (req, res) => {
+router.get('/recurring', requireFeature('automation'), rateLimit(30, 60_000, perUser), asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
   const [data, prefs] = await Promise.all([dataOf(userId), automationPrefs(userId)]);
   const analysis = analyze(data, prefs);
   res.json({ asOf: data.today, series: analysis.series, changes: analysis.changes, savings: analysis.savings });
 }));
 
-router.get('/anomalies', rateLimit(30, 60_000, perUser), asyncRoute(async (req, res) => {
+router.get('/anomalies', requireFeature('automation'), rateLimit(30, 60_000, perUser), asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
   const [data, prefs] = await Promise.all([dataOf(userId), automationPrefs(userId)]);
   res.json({ asOf: data.today, anomalies: analyze(data, prefs).anomalies, note: 'Una anomalía es un cambio frente a tu historial, no un error ni un fraude.' });
@@ -145,7 +146,7 @@ router.post('/suggestions/:id/confirm', asyncRoute(async (req, res) => {
   res.json({ ok: true });
 }));
 
-router.post('/run', rateLimit(3, 60 * 60_000, perUser), asyncRoute(async (req, res) => {
+router.post('/run', requireFeature('automation'), rateLimit(3, 60 * 60_000, perUser), asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
   const prefs = await automationPrefs(userId);
   if (!prefs.enabled) throw new HttpError(409, 'Activa la automatización en Finanzas › Automatización.');

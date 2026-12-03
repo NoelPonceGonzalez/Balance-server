@@ -8,6 +8,7 @@ import { AiFlags } from '../models/AiAdmin.js';
 import { loadCatalog } from './catalog.js';
 import { readAiConfig, type AiConfig } from './config.js';
 import { resolveEntitlement, type EntitlementRecord } from './entitlements.js';
+import { commercialAiRecord } from '../services/commerce-ai.js';
 import { AiGateway, type RuntimeFlags } from './gateway.js';
 import { AnthropicProvider } from './providers/anthropic.js';
 import { MockProvider } from './providers/mock.js';
@@ -31,6 +32,12 @@ export function aiConfig(): AiConfig {
 export async function entitlementOf(userId: string) {
   const cfg = aiConfig();
   const record = mongoose.isValidObjectId(userId) ? await AiEntitlement.findOne({ userId }).lean() : null;
+  // MACROFASE 08 (C/H): un ajuste manual de administración (AiEntitlement) manda, como hasta ahora. Sin él, el plan
+  // de IA sale del acceso comercial (suscripción o concesión). Sin suscripción: básico, igual que antes.
+  if (!record) {
+    const commercial = await commercialAiRecord(userId);
+    if (commercial) return resolveEntitlement(commercial, cfg.limits, new Date(), cfg.devPlan);
+  }
   return resolveEntitlement(record ? (record as unknown as EntitlementRecord) : null, cfg.limits, new Date(), cfg.devPlan);
 }
 

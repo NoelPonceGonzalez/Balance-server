@@ -19,6 +19,7 @@ import { generateReport, listReports, storeReport } from '../ai/reports/runtime.
 import { gatewaySummaryRunner } from '../ai/reports/scheduled.js';
 import { enrichSummary } from '../ai/reports/summary.js';
 import { owner } from './ai.js';
+import { requireFeature } from '../services/commerce.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -61,7 +62,10 @@ function validId(id: string) {
   return oid(id);
 }
 
-router.post('/preview', rateLimit(30, 10 * 60_000, perUser), generating, asyncRoute(async (req, res) => {
+// MACROFASE 08: el informe del mes es gratuito; los demás tipos son Plus (solo si el cumplimiento está activo).
+const advancedReport = requireFeature((req) => (req.body?.kind && req.body.kind !== 'monthly' ? 'reports.advanced' : null));
+
+router.post('/preview', rateLimit(30, 10 * 60_000, perUser), advancedReport, generating, asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
   const report = await build(userId, req.body);
   // Redacción con IA solo si se pide expresamente; si no cuadra o falla, se queda el resumen determinista.
@@ -73,7 +77,7 @@ router.get('/', asyncRoute(async (req, res) => {
   res.json({ reports: await listReports(owner(req as AuthRequest)) });
 }));
 
-router.post('/', rateLimit(20, 60 * 60_000, perUser), generating, asyncRoute(async (req, res) => {
+router.post('/', rateLimit(20, 60 * 60_000, perUser), advancedReport, generating, asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
   const report = await build(userId, req.body);
   const supersedes = typeof req.body?.supersedes === 'string' ? req.body.supersedes : null;

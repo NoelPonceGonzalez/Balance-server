@@ -15,6 +15,11 @@ import { useLeaseStore } from './ops/jobs.js';
 import { MongoLeaseStore } from './ops/lease-mongo.js';
 import { applyRetention, retentionPolicy } from './privacy/retention.js';
 import adminRoutes from './security/admin-api.js';
+import billingRoutes, { publicBilling } from './routes/billing.js';
+import { webhookHandler, webhookLimit, webhookRaw } from './routes/billing-webhook.js';
+import supportRoutes from './routes/support.js';
+import productRoutes from './routes/product.js';
+import { validateCommerce } from './commerce/gates.js';
 import { commercialCheck } from './market/providers.js';
 import { runJob } from './ops/jobs.js';
 import authRoutes from './routes/auth.js';
@@ -103,6 +108,8 @@ app.use(
     },
   }),
 );
+// MACROFASE 08 (F.4): el webhook de cobros lee el cuerpo exacto (la firma se calcula sobre él): antes del JSON.
+app.post('/api/billing/webhook/:provider', webhookLimit, webhookRaw, webhookHandler);
 app.use(express.json({ limit: '1mb' }));
 
 app.get('/health', (_req, res) => {
@@ -151,6 +158,11 @@ app.use('/api/ai/invest', aiInvestRoutes);
 app.use('/api/ai/auto', aiAutoRoutes);
 app.use('/api/ai/reports', aiReportsRoutes);
 app.use('/api/ai', aiRoutes);
+// MACROFASE 08: planes y suscripción, soporte, onboarding y preferencias de producto.
+app.use('/api/billing', publicBilling);
+app.use('/api/billing', billingRoutes);
+app.use('/api/support', supportRoutes);
+app.use('/api/product', productRoutes);
 // MACROFASE 06 (L): administración interna solo si se activa expresamente (ver security/admin-api.ts).
 if (security.adminApi) app.use('/api/admin', adminRoutes);
 
@@ -183,6 +195,10 @@ app.use((err: unknown, _req: express.Request, res: express.Response, _next: expr
 });
 
 // MACROFASE 06 (N): en modo comercial no se arranca con fuentes de datos sin licencia comercial confirmada.
+// MACROFASE 08 (P): barreras de lanzamiento comercial. Con los valores por defecto (cobros apagados) no hay errores.
+const commerceReport = validateCommerce(process.env);
+for (const warning of commerceReport.warnings) console.warn(`⚠️  ${warning}`);
+if (commerceReport.errors.length) throw new Error(`Comercial: ${commerceReport.errors.join(' ')}`);
 const commercial = commercialCheck(process.env);
 if (commercial.blocking.length) {
   throw new Error(`Modo comercial: faltan licencias de datos para ${commercial.blocking.map((b) => b.id).join(', ')} (B045).`);

@@ -47,3 +47,36 @@ export async function sendPasswordCode(to: string, code: string): Promise<void> 
     throw new HttpError(502, 'No se ha podido enviar el código. Inténtalo de nuevo.');
   }
 }
+
+/**
+ * MACROFASE 08 (E.1): código de verificación del correo. Con MAIL_TRANSPORT=local (solo fuera de producción) no se
+ * envía nada: el código se devuelve a quien lo pide para poder probar el flujo sin contratar un servicio de correo.
+ * En producción solo funciona con el SMTP ya configurado; si no lo está, se informa y la app sigue sin bloquear.
+ */
+export type CodeDelivery = { delivered: 'email' | 'local'; devCode?: string };
+
+export function mailTransport(): 'smtp' | 'local' | 'off' {
+  const value = (process.env.MAIL_TRANSPORT || '').trim().toLowerCase();
+  if (value === 'local' && process.env.NODE_ENV !== 'production') return 'local';
+  return mailEnabled() ? 'smtp' : 'off';
+}
+
+export async function sendVerificationCode(to: string, code: string): Promise<CodeDelivery> {
+  const transport = mailTransport();
+  if (transport === 'local') return { delivered: 'local', devCode: code };
+  if (transport === 'off') throw new HttpError(503, 'La verificación del correo todavía no está disponible.', 'mail_unavailable');
+  const email = emailConfig();
+  const transporter = nodemailer.createTransport({ host: email.host, port: email.port, secure: email.port === 465, auth: { user: email.user, pass: email.pass } });
+  try {
+    await transporter.sendMail({
+      from: `"Balance" <${email.from}>`,
+      to,
+      subject: 'Código para confirmar tu correo en Balance',
+      text: `Tu código para confirmar el correo es ${code}.\n\nCaduca en 15 minutos. Si no has creado una cuenta en Balance, ignora este mensaje.`,
+    });
+  } catch {
+    console.error('[EMAIL] No se ha podido enviar el código de verificación.');
+    throw new HttpError(502, 'No se ha podido enviar el código. Inténtalo de nuevo.');
+  }
+  return { delivered: 'email' };
+}

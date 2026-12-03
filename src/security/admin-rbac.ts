@@ -20,16 +20,24 @@ export const ADMIN_PERMISSIONS = [
   'entitlements.read',
   'entitlements.write',
   'audit.read',
+  // MACROFASE 08: comercial, costes, soporte y analítica agregada (nunca datos financieros de usuarios).
+  'commerce.read',
+  'commerce.write',
+  'costs.read',
+  'costs.write',
+  'support.read',
+  'support.write',
+  'analytics.read',
 ] as const;
 export type AdminPermission = (typeof ADMIN_PERMISSIONS)[number];
 
 export const ROLE_PERMISSIONS: Record<AdminRole, readonly AdminPermission[]> = {
-  viewer: ['status.read', 'usage.read', 'reservations.read', 'flags.read', 'entitlements.read', 'audit.read'],
+  viewer: ['status.read', 'usage.read', 'reservations.read', 'flags.read', 'entitlements.read', 'audit.read', 'commerce.read', 'costs.read', 'support.read', 'analytics.read'],
   operator: ADMIN_PERMISSIONS,
 };
 
 /** Las acciones que cambian algo exigen confirmación explícita en el cuerpo (repetir el identificador). */
-export const NEEDS_CONFIRMATION: readonly AdminPermission[] = ['reservations.reconcile', 'flags.write', 'entitlements.write'];
+export const NEEDS_CONFIRMATION: readonly AdminPermission[] = ['reservations.reconcile', 'flags.write', 'entitlements.write', 'commerce.write', 'costs.write'];
 
 export type GrantRecord = { roles?: string[] | null; revokedAt?: Date | null; expiresAt?: Date | null } | null;
 

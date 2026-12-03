@@ -33,11 +33,16 @@ import { SkinWatch } from '../models/SkinWatch.js';
 import { Watch } from '../models/Watch.js';
 import { AuthSession } from '../models/AuthSession.js';
 import { AdminGrant } from '../models/AdminGrant.js';
+import { BillingCheckout, BillingEventRecord, BillingInvoice, ProductEvent, Subscription, SupportTicket } from '../models/Commerce.js';
 import { resolveSharedPlansOnDelete } from './shared-departure.js';
+import { stopBillingOnDelete } from './commerce.js';
+import { analyticsKey } from './analytics.js';
 
 export async function deleteUserData(userId: string): Promise<void> {
   const mine = { userId };
-  // B054: los planes personales se borran; los compartidos con más gente se conservan con esta persona anonimizada.
+  // MACROFASE 08: primero se deja de cobrar (no habrá más renovaciones) y se resuelven los planes compartidos:
+  // los personales se borran; los compartidos con más gente se conservan con esta persona anonimizada (B054).
+  await stopBillingOnDelete(String(userId));
   await resolveSharedPlansOnDelete(String(userId));
   await Promise.all([
     Account.deleteMany(mine),
@@ -82,6 +87,14 @@ export async function deleteUserData(userId: string): Promise<void> {
     IdempotencyRecord.deleteMany(mine),
     AuthSession.deleteMany(mine),
     AdminGrant.deleteMany(mine),
+    // MACROFASE 08: suscripción, pagos iniciados, consultas y eventos de producto se borran; las facturas y el
+    // registro técnico del proveedor se conservan sin vínculo con la persona (obligaciones de facturación).
+    Subscription.deleteMany(mine),
+    BillingCheckout.deleteMany(mine),
+    SupportTicket.deleteMany(mine),
+    ProductEvent.deleteMany({ userKey: analyticsKey(String(userId)) }),
+    BillingInvoice.updateMany(mine, { $set: { userId: null, anonymizedAt: new Date() } }),
+    BillingEventRecord.updateMany({ userId: String(userId) }, { $set: { userId: null } }),
     // MACROFASE 05 (J/M): el registro de administración se conserva (auditoría) pero sin identificar a la persona.
     AiAdminLog.updateMany({ target: String(userId) }, { $set: { target: '(cuenta eliminada)' } }),
   ]);

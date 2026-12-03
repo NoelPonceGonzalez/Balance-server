@@ -5,6 +5,7 @@ import { asDay, asId } from '../validate.js';
 import { idempotencyOf, sendOutcome } from '../services/idempotency.js';
 import { planningOverview, simulate, updateGoalOnce } from '../services/planning.js';
 import { readGoal } from './plans.js';
+import { requireFeature } from '../services/commerce.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -27,7 +28,7 @@ router.get('/', asyncRoute(async (req, res) => {
 }));
 
 /** Escenarios deterministas. No escribe nada. */
-router.post('/simulate', asyncRoute(async (req, res) => {
+router.post('/simulate', requireFeature('planning.simulations'), asyncRoute(async (req, res) => {
   const body = (req.body || {}) as Record<string, unknown>;
   res.json(simulate({
     remaining: num(body.remaining, 'Lo que falta'),

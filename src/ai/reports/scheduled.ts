@@ -13,6 +13,7 @@ import { generateReport, storeReport } from './runtime.js';
 import { enrichSummary, type SummaryRunner } from './summary.js';
 import { summariesSweep, type SummaryFrequency, type SummaryStore } from './sweep.js';
 import { runJob } from '../../ops/jobs.js';
+import { featureRuns } from '../../services/commerce.js';
 
 export { dueReport, summariesSweep } from './sweep.js';
 
@@ -42,10 +43,12 @@ const oid = (id: string) => new mongoose.Types.ObjectId(id);
 export const mongoSummaryStore: SummaryStore = {
   async users(limit) {
     const rows = await AiSettings.find({ 'summaries.frequency': { $in: ['weekly', 'monthly', 'annual'] } }).select('userId summaries').limit(limit).lean();
-    return rows.map((row) => {
+    const users = rows.map((row) => {
       const summaries = (row as { summaries?: { frequency?: SummaryFrequency; enrich?: boolean } }).summaries || {};
       return { userId: String(row.userId), frequency: summaries.frequency || 'off', enrich: summaries.enrich === true };
     });
+    const allowed = await Promise.all(users.map((u) => featureRuns(u.userId, 'summaries.scheduled')));
+    return users.filter((_, index) => allowed[index]);
   },
   today: userToday,
   async exists(userId, kind, from) {

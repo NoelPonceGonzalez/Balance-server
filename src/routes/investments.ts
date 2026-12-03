@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { authenticateToken, requireGate, type AuthRequest } from '../middleware/auth.js';
 import { asyncRoute, HttpError } from '../http.js';
 import { investmentsAnalysis, investmentsContract } from '../services/investments.js';
+import { requireFeature } from '../services/commerce.js';
 
 const router = Router();
 router.use(authenticateToken);
@@ -18,6 +19,7 @@ router.get(
 /** Análisis avanzado bajo demanda: TWR, volatilidad histórica y caída máxima. */
 router.get(
   '/analysis',
+  requireFeature('investments.analysis'),
   asyncRoute(async (req, res) => {
     const days = Number(req.query.days ?? 365);
     if (!Number.isFinite(days)) throw new HttpError(400, 'El periodo no es válido.');

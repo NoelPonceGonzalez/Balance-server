@@ -10,6 +10,7 @@ import { Movement } from '../../models/Movement.js';
 import { Snapshot } from '../../models/Snapshot.js';
 import { budgetsFor, categoriesOf, fixedOverview, loadPfMoves } from '../../services/personal-finance.js';
 import { planningOverview } from '../../services/planning.js';
+import { featureRuns } from '../../services/commerce.js';
 import { userToday } from '../../services/wealth.js';
 import { requireIndexes } from '../../services/required-indexes.js';
 import { shiftMonth, monthBounds } from '../../domain/personal-finance.js';
@@ -137,7 +138,9 @@ export async function automationSweep(batch = 200, concurrency = 2) {
     const states = await AutomationState.find({ userId: { $in: ids } }).select('userId nextRunAt').lean();
     const next = new Map(states.map((row) => [String(row.userId), row.nextRunAt]));
     const now = new Date();
-    const due = ids.map(String).filter((id) => { const at = next.get(id); return !at || at <= now; }).slice(0, batch);
+    const pending = ids.map(String).filter((id) => { const at = next.get(id); return !at || at <= now; }).slice(0, batch);
+    const allowed = await Promise.all(pending.map((id) => featureRuns(id, 'automation')));
+    const due = pending.filter((_, index) => allowed[index]);
     return await runBatch(due, (userId) => runAutomation(userId, mongoAutomationStore), concurrency);
   } finally {
     running = false;

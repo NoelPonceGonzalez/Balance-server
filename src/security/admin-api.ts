@@ -33,6 +33,13 @@ import { MongoBudgetLedger } from '../ai/store-mongo.js';
 import { metricsSnapshot } from '../ops/metrics.js';
 import { jobStates } from '../ops/jobs.js';
 import { evaluateAlerts } from '../ops/alerts.js';
+import { User } from '../models/User.js';
+import { BillingEventRecord, BillingInvoice, OpsCost, ProductEvent, Subscription, SupportTicket } from '../models/Commerce.js';
+import { businessSnapshot } from '../commerce/business.js';
+import { readCommerce, validateCommerce } from '../commerce/gates.js';
+import { productMetrics } from '../commerce/product-events.js';
+import { cleanTicketText } from '../commerce/support.js';
+import { grant as grantAccess, revokeGrant } from '../services/commerce.js';
 
 type AdminRequest = AuthRequest & { adminRoles?: AdminRole[] };
 
@@ -185,6 +192,129 @@ router.patch('/entitlements/:id', allow('entitlements.write'), asyncRoute(async 
 router.get('/audit', allow('audit.read'), asyncRoute(async (req, res) => {
   const rows = await AiAdminLog.find({}).sort({ at: -1 }).limit(Math.min(200, Number(req.query.n) || 50)).select('at actor action target after').lean();
   res.json({ rows });
+}));
+
+// ── MACROFASE 08 (I/K/J): administración comercial ─────────────────────────────────────────────────────────────
+// Solo estado comercial, costes, soporte y métricas agregadas. Ninguna de estas rutas devuelve movimientos,
+// saldos, patrimonio, conversaciones de IA ni nada financiero de un usuario (I.2).
+
+router.get('/commerce/metrics', allow('commerce.read'), asyncRoute(async (req, res) => {
+  const now = new Date();
+  const month = now.toISOString().slice(0, 7);
+  const since = new Date(now.getTime() - 30 * 86_400_000);
+  const [registered, subs, invoices, costs, usage] = await Promise.all([
+    User.countDocuments({}),
+    Subscription.find({}).select('state tier interval provider catalogVersion periodEnd graceUntil cancelAtPeriodEnd trialEnd').limit(100_000).lean(),
+    BillingInvoice.find({ createdAt: { $gte: since } }).select('amountCents kind test').limit(100_000).lean(),
+    OpsCost.find({ month }).select('category provider amount currency kind').lean(),
+    AiUsage.aggregate([{ $match: { at: { $gte: new Date(`${month}-01T00:00:00Z`) }, demo: { $ne: true } } }, { $group: { _id: null, micro: { $sum: { $ifNull: ['$reportedMicro', { $ifNull: ['$estimatedMicro', 0] }] } } } }]),
+  ]);
+  const active30 = await ProductEvent.distinct('userKey', { name: 'active', at: { $gte: since } }).then((rows) => rows.length).catch(() => 0);
+  const snapshot = businessSnapshot({
+    now, registered, active30, subscriptions: subs as never, invoices: invoices as never, costs: costs as never,
+    aiUsdMonth: ((usage[0]?.micro as number) || 0) / 1_000_000, usdToEur: 0.92, vatRate: 0.21,
+  });
+  await audit(req as AdminRequest, 'commerce.metrics', null);
+  res.json({ month, ...snapshot, gates: validateCommerce(process.env).pendingGates, analyticsMode: readCommerce(process.env).analytics });
+}));
+
+router.get('/commerce/users/:id', allow('commerce.read'), asyncRoute(async (req, res) => {
+  const id = String(req.params.id);
+  if (!mongoose.isValidObjectId(id)) throw new HttpError(404, 'No encontrado.');
+  const doc = await Subscription.findOne({ userId: id }).select('state tier interval source provider periodEnd trialEnd cancelAtPeriodEnd graceUntil pendingTier grants lastEventAt').lean();
+  const [invoices, events] = await Promise.all([
+    BillingInvoice.countDocuments({ userId: id }),
+    BillingEventRecord.find({ userId: id }).sort({ at: -1 }).limit(20).select('type occurredAt receivedAt result reason').lean(),
+  ]);
+  await audit(req as AdminRequest, 'commerce.user.read', id);
+  res.json({ subscription: doc ?? null, invoices, events });
+}));
+
+router.post('/commerce/users/:id/grant', allow('commerce.write'), asyncRoute(async (req, res) => {
+  const id = String(req.params.id);
+  if (!mongoose.isValidObjectId(id) || !(await User.exists({ _id: id }))) throw new HttpError(404, 'No encontrado.');
+  const body = (req.body || {}) as Record<string, unknown>;
+  const kind = String(body.kind || '');
+  const tier = String(body.tier || '');
+  if (!['internal', 'beta', 'complimentary', 'promo'].includes(kind)) throw new HttpError(400, 'Tipo de concesión no válido.');
+  if (!['plus', 'intelligence'].includes(tier)) throw new HttpError(400, 'Plan no válido.');
+  const days = body.days == null ? null : Number(body.days);
+  if (days != null && (!Number.isInteger(days) || days < 1 || days > 730)) throw new HttpError(400, 'Días entre 1 y 730.');
+  const row = await grantAccess(id, kind as 'beta', tier as 'plus', days, String(body.note || ''));
+  await audit(req as AdminRequest, 'commerce.grant', id, { kind, tier, days });
+  res.status(201).json({ grant: row });
+}));
+
+router.post('/commerce/users/:id/grants/:grantId/revoke', allow('commerce.write'), asyncRoute(async (req, res) => {
+  const id = String(req.params.id);
+  if (!mongoose.isValidObjectId(id)) throw new HttpError(404, 'No encontrado.');
+  const done = await revokeGrant(id, String(req.params.grantId));
+  await audit(req as AdminRequest, 'commerce.revoke', id, { grant: String(req.params.grantId), done });
+  res.json({ revoked: done });
+}));
+
+router.get('/commerce/billing-incidents', allow('commerce.read'), asyncRoute(async (req, res) => {
+  const rows = await BillingEventRecord.find({ result: 'ignored' }).sort({ at: -1 }).limit(100).select('provider type occurredAt receivedAt reason').lean();
+  await audit(req as AdminRequest, 'commerce.incidents', null);
+  res.json({ incidents: rows });
+}));
+
+router.get('/costs', allow('costs.read'), asyncRoute(async (req, res) => {
+  const month = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? String(req.query.month) : new Date().toISOString().slice(0, 7);
+  const rows = await OpsCost.find({ month }).sort({ category: 1 }).lean();
+  res.json({ month, rows });
+}));
+
+router.post('/costs', allow('costs.write'), asyncRoute(async (req, res) => {
+  const body = (req.body || {}) as Record<string, unknown>;
+  const month = String(body.month || '');
+  const amount = Number(body.amount);
+  if (!/^\d{4}-\d{2}$/.test(month)) throw new HttpError(400, 'Mes no válido (AAAA-MM).');
+  if (!Number.isFinite(amount) || amount < 0 || amount > 1_000_000) throw new HttpError(400, 'Importe no válido.');
+  const kind = String(body.kind || '');
+  if (!['invoice', 'manual', 'estimate'].includes(kind)) throw new HttpError(400, 'Indica si es factura, apunte manual o estimación.');
+  const doc = await OpsCost.create({ month, category: String(body.category || 'other'), provider: String(body.provider || '').slice(0, 60) || 'sin indicar', amount, currency: body.currency === 'USD' ? 'USD' : 'EUR', kind, note: String(body.note || '').slice(0, 200) });
+  await audit(req as AdminRequest, 'costs.add', null, { month, category: doc.category, amount, kind });
+  res.status(201).json({ id: String(doc._id) });
+}));
+
+router.get('/support', allow('support.read'), asyncRoute(async (req, res) => {
+  const status = ['open', 'answered', 'closed'].includes(String(req.query.status)) ? String(req.query.status) : 'open';
+  // Sin userId en la respuesta: soporte ve la consulta, no la cuenta ni sus datos.
+  const rows = await SupportTicket.find({ status }).sort({ priority: -1, updatedAt: -1 }).limit(100).select('category subject body version platform status priority replies createdAt updatedAt').lean();
+  res.json({ tickets: rows });
+}));
+
+router.patch('/support/:id', allow('support.write'), asyncRoute(async (req, res) => {
+  const id = String(req.params.id);
+  if (!mongoose.isValidObjectId(id)) throw new HttpError(404, 'No encontrado.');
+  const body = (req.body || {}) as Record<string, unknown>;
+  const set: Record<string, unknown> = {};
+  if (body.status !== undefined) {
+    if (!['open', 'answered', 'closed'].includes(String(body.status))) throw new HttpError(400, 'Estado no válido.');
+    set.status = String(body.status);
+  }
+  if (body.priority !== undefined) {
+    if (!['low', 'normal', 'high'].includes(String(body.priority))) throw new HttpError(400, 'Prioridad no válida.');
+    set.priority = String(body.priority);
+  }
+  const reply = typeof body.reply === 'string' ? cleanTicketText(body.reply, 4000) : '';
+  const update: Record<string, unknown> = {};
+  if (Object.keys(set).length || reply) update.$set = { ...set, ...(reply && !set.status ? { status: 'answered' } : {}) };
+  if (reply) update.$push = { replies: { from: 'support', body: reply, at: new Date() } };
+  if (!Object.keys(update).length) throw new HttpError(400, 'Nada que cambiar.');
+  const result = await SupportTicket.updateOne({ _id: id }, update);
+  if (!result.matchedCount) throw new HttpError(404, 'No encontrado.');
+  await audit(req as AdminRequest, 'support.update', id, { ...set, replied: Boolean(reply) });
+  res.json({ ok: true });
+}));
+
+router.get('/analytics', allow('analytics.read'), asyncRoute(async (req, res) => {
+  const end = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.end || '')) ? String(req.query.end) : new Date().toISOString().slice(0, 10);
+  const from = new Date(Date.parse(`${end}T00:00:00Z`) - 90 * 86_400_000);
+  const rows = await ProductEvent.find({ at: { $gte: from } }).select('userKey name day props').limit(500_000).lean();
+  await audit(req as AdminRequest, 'analytics.read', null);
+  res.json({ end, mode: readCommerce(process.env).analytics, metrics: productMetrics(rows as never, end) });
 }));
 
 export default router;
