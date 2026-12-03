@@ -225,6 +225,25 @@ const CLASSIFY_SCHEMA = {
   required: ['items'],
 };
 
+/** Un concepto (mientras se escribe): lectura, sin IA. */
+router.get('/classify', rateLimit(240, 60_000, perUser), asyncRoute(async (req, res) => {
+  const userId = owner(req as AuthRequest);
+  const q = req.query as Record<string, string | undefined>;
+  const item: ClassifyItem = { description: String(q.description || '').slice(0, 300), amount: q.amount == null || q.amount === '' ? null : Number(q.amount), direction: q.direction === 'in' ? 'in' : 'out', kind: q.kind ? String(q.kind) : null };
+  const [data, rules] = await Promise.all([dataOf(userId), rulesOf(userId)]);
+  res.json({ suggestions: [suggestCategory(item, rules, historyOf(userId, data), data.categories)] });
+}));
+
+const rulesOf = (userId: string) => cached(userId, 'class-rules', DATA_TTL, async () => (await ClassificationRule.find({ userId: oid(userId) }).lean()).map((row) => ({ id: String(row._id), merchantKey: row.merchantKey, category: row.category, direction: row.direction as RuleRef['direction'], amountMin: row.amountMin, amountMax: row.amountMax, active: row.active })));
+const histories = new WeakMap<object, ReturnType<typeof buildHistory>>();
+/** El historial se construye una vez por carga de datos (la carga ya está en caché). */
+function historyOf(_userId: string, data: { moves: Parameters<typeof buildHistory>[0] }) {
+  let found = histories.get(data);
+  if (!found) { found = buildHistory(data.moves); histories.set(data, found); }
+  return found;
+}
+
+/** Varios conceptos (importación, tique): una petición; IA opcional para lo no resuelto. */
 router.post('/classify', rateLimit(120, 60_000, perUser), asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
   const body = (req.body || {}) as { items?: unknown; ai?: unknown };
@@ -233,11 +252,8 @@ router.post('/classify', rateLimit(120, 60_000, perUser), asyncRoute(async (req,
     const item = (raw || {}) as Record<string, unknown>;
     return { description: String(item.description || '').slice(0, 300), amount: item.amount == null ? null : Number(item.amount), direction: item.direction === 'in' ? 'in' : 'out', kind: item.kind == null ? null : String(item.kind) };
   });
-  const [data, rules] = await Promise.all([
-    dataOf(userId),
-    cached(userId, 'class-rules', DATA_TTL, async () => (await ClassificationRule.find({ userId: oid(userId) }).lean()).map((row) => ({ id: String(row._id), merchantKey: row.merchantKey, category: row.category, direction: row.direction as RuleRef['direction'], amountMin: row.amountMin, amountMax: row.amountMax, active: row.active }))),
-  ]);
-  const history = buildHistory(data.moves);
+  const [data, rules] = await Promise.all([dataOf(userId), rulesOf(userId)]);
+  const history = historyOf(userId, data);
   const out = items.map((item) => suggestCategory(item, rules, history, data.categories));
   // IA opcional: solo para lo que nada determinista resolvió, si el usuario la pide, la tiene y hay modelo real.
   if (body.ai === true) {

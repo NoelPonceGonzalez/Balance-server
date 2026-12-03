@@ -51,9 +51,13 @@ export function cacheStats() {
   return { entries: entries.size, users: generations.size };
 }
 
+/** Peticiones POST que solo leen o calculan (no cambian datos del usuario): no invalidan. */
+const READ_ONLY_POSTS = ['/api/ai/auto/classify', '/api/ai/ask', '/api/ai/simulate', '/api/ai/invest/explain', '/api/ai/reports/preview'];
+
 /** Middleware: tras una escritura correcta de un usuario autenticado, su caché deja de valer. */
-export function invalidateOnWrite(req: { method: string }, res: { on(event: 'finish', listener: () => void): unknown; statusCode: number }, next: () => void): void {
-  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+export function invalidateOnWrite(req: { method: string; originalUrl?: string }, res: { on(event: 'finish', listener: () => void): unknown; statusCode: number }, next: () => void): void {
+  const path = (req.originalUrl || '').split('?')[0];
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS' && !READ_ONLY_POSTS.includes(path)) {
     res.on('finish', () => {
       const userId = (req as { userId?: string }).userId;
       if (userId && res.statusCode < 400) invalidateUser(userId);
