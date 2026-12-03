@@ -23,6 +23,7 @@ import { AiUsage } from '../models/AiUsage.js';
 import { SmartEvent } from '../models/SmartEvent.js';
 import { InsightRecord, InvestorProfile } from '../models/AiInvest.js';
 import { AiSuggestion, AutomationState, ClassificationRule, ReportSnapshot } from '../models/AiAuto.js';
+import { AiAdminLog } from '../models/AiAdmin.js';
 import { invalidateUser } from '../ai/cache.js';
 
 export async function deleteUserData(userId: string): Promise<void> {
@@ -59,6 +60,8 @@ export async function deleteUserData(userId: string): Promise<void> {
     AiUsage.deleteMany(mine),
     AiReservation.deleteMany({ userId: String(userId) }),
     AiBudgetCounter.deleteMany({ key: { $regex: `^u:${String(userId).replace(/[^a-f0-9]/gi, '')}:` } }),
+    // MACROFASE 05 (J/M): el registro de administración se conserva (auditoría) pero sin identificar a la persona.
+    AiAdminLog.updateMany({ target: String(userId) }, { $set: { target: '(cuenta eliminada)' } }),
   ]);
   await User.deleteOne({ _id: userId });
   invalidateUser(String(userId));

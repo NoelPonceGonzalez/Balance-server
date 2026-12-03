@@ -170,15 +170,17 @@ export function spendingPatterns(input: PatternInput): SpendingPatterns {
   // Gastos extraordinarios: muy por encima de lo habitual en su categoría y que no son recurrentes.
   const recurringKeys = new Set(input.recurring.filter((row) => row.direction === 'out').map((row) => row.key.slice(4)));
   const byCat = new Map<string, number[]>();
-  for (const move of inRange) byCat.set(move.category, [...(byCat.get(move.category) || []), move.eur]);
+  for (const move of inRange) {
+    const list = byCat.get(move.category);
+    if (list) list.push(move.eur);
+    else byCat.set(move.category, [move.eur]);
+  }
   // Con pocos gastos en la categoría, la referencia es la mediana de todos los gastos del periodo.
   const overall = median(inRange.map((move) => move.eur));
+  // La mediana de cada categoría una sola vez (antes se recalculaba por movimiento).
+  const baseOf = new Map([...byCat.entries()].map(([category, values]) => [category, values.length >= 4 ? median(values) : overall]));
   const extraordinary = inRange
-    .filter((move) => {
-      const values = byCat.get(move.category) || [];
-      const base = values.length >= 4 ? median(values) : overall;
-      return move.eur >= Math.max(150, base * 3) && !recurringKeys.has(merchantKey(move.description || ''));
-    })
+    .filter((move) => move.eur >= Math.max(150, (baseOf.get(move.category) ?? overall) * 3) && !recurringKeys.has(merchantKey(move.description || '')))
     .sort((a, b) => b.eur - a.eur)
     .slice(0, 10)
     .map((move) => ({ date: move.date.slice(0, 10), category: untrusted(move.category || 'Sin categoría', 40), amount: r2(move.eur), description: untrusted(move.description || '', 60) }));

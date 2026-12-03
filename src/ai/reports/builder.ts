@@ -262,17 +262,19 @@ function extraordinarySection(input: ReportInput, period: ReportPeriod): ReportS
   const baseFrom = addDays(period.to > input.today ? input.today : period.to, -365);
   const history = input.moves.filter((move) => move.cls === 'expense' && move.eur != null && day(move) >= baseFrom && day(move) <= period.to) as (PfMove & { eur: number })[];
   const byCat = new Map<string, number[]>();
-  for (const move of history) byCat.set(move.category, [...(byCat.get(move.category) || []), move.eur]);
+  for (const move of history) {
+    const list = byCat.get(move.category);
+    if (list) list.push(move.eur);
+    else byCat.set(move.category, [move.eur]);
+  }
   const overall = median(history.map((move) => move.eur));
+  // La mediana de cada categoría una sola vez (antes se recalculaba por movimiento: lento con mucho historial).
+  const baseOf = new Map([...byCat.entries()].map(([category, values]) => [category, values.length >= 4 ? median(values) : overall]));
   const outKeys = new Set(input.recurring.filter((row) => row.direction === 'out').map((row) => row.key.slice(4)));
   const inKeys = new Set(input.recurring.filter((row) => row.direction === 'in').map((row) => row.key.slice(3)));
   const expenses = history
     .filter((move) => within(move, period.from, period.to))
-    .filter((move) => {
-      const values = byCat.get(move.category) || [];
-      const base = values.length >= 4 ? median(values) : overall;
-      return move.eur >= Math.max(150, base * 3) && !outKeys.has(merchantKey(move.description || ''));
-    })
+    .filter((move) => move.eur >= Math.max(150, (baseOf.get(move.category) ?? overall) * 3) && !outKeys.has(merchantKey(move.description || '')))
     .sort((a, b) => b.eur - a.eur)
     .slice(0, 8);
   const incomes = input.moves
