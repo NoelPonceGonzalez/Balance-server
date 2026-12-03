@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { assertDatabaseAllowed, databaseNameOf } from './db-guard.js';
+import { originAllowed, readSecurity, validateEnv } from './env-check.js';
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 dotenv.config({ path: path.resolve(currentDir, '..', '..', '.env') });
@@ -19,6 +20,16 @@ function requiredSecret(name: string, devFallback: string): string {
   console.warn(`⚠️  ${name} no está definida: se usa un valor solo para desarrollo local.`);
   return devFallback;
 }
+
+const envReport = validateEnv(process.env);
+for (const warning of envReport.warnings) console.warn(`⚠️  ${warning}`);
+if (envReport.errors.length) {
+  // Configuraciones inseguras combinadas a propósito (p. ej. administración sin HTTPS): no se arranca así.
+  throw new Error(`Configuración no válida: ${envReport.errors.join(' ')}`);
+}
+
+/** MACROFASE 06: opciones de seguridad e infraestructura (ver config/env-check.ts). */
+export const security = readSecurity(process.env);
 
 const mongodbUri = process.env.MONGODB_URI?.trim() || 'mongodb://127.0.0.1:27017/patrimonio_dev';
 
@@ -46,14 +57,5 @@ export function getCorsAllowedOrigins(): string[] {
 }
 
 export function isCorsOriginAllowed(origin: string | undefined): boolean {
-  if (!origin) return true;
-  if (getCorsAllowedOrigins().includes(origin)) return true;
-  try {
-    const url = new URL(origin);
-    if (url.protocol !== 'https:') return false;
-    const host = url.hostname;
-    return host === 'balance-client.vercel.app' || /^balance-client(?:-[a-z0-9-]+)?\.vercel\.app$/.test(host);
-  } catch {
-    return false;
-  }
+  return originAllowed(origin, getCorsAllowedOrigins(), security.corsVercelPreviews);
 }

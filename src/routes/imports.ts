@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { authenticateToken, requireGate, type AuthRequest } from '../middleware/auth.js';
-import { asyncRoute, HttpError } from '../http.js';
+import { asyncRoute, concurrencyLimit, HttpError, rateLimit } from '../http.js';
 import { asDay, asId, asMoney, asText, asTicker } from '../validate.js';
 import { IMPORT_BATCH_MAX, IMPORT_FILE_KINDS, IMPORT_TYPES, type ImportCandidate, type ImportType } from '../domain/imports.js';
 import { idempotencyOf, sendOutcome } from '../services/idempotency.js';
@@ -10,6 +10,11 @@ import { importHistory, importOnce, previewImport, undoImportOnce } from '../ser
 const router = Router();
 router.use(authenticateToken);
 router.use(requireGate);
+
+// MACROFASE 06 (E): importar valida y escribe lotes grandes. Límite holgado por persona y sin dos lotes a la vez.
+const perUser = (req: unknown) => `imports:${(req as AuthRequest).userId || 'x'}`;
+router.post('*', rateLimit(120, 60 * 60 * 1000, perUser, 'Has hecho muchas importaciones seguidas. Espera un rato.'), concurrencyLimit(2, 8, perUser));
+router.delete('*', rateLimit(120, 60 * 60 * 1000, perUser, 'Has hecho muchas importaciones seguidas. Espera un rato.'), concurrencyLimit(2, 8, perUser));
 
 const owner = (req: AuthRequest) => req.userId as string;
 

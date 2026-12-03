@@ -12,7 +12,7 @@
 import { Router } from 'express';
 import mongoose from 'mongoose';
 import { authenticateToken, requireGate, type AuthRequest } from '../middleware/auth.js';
-import { asyncRoute, HttpError, rateLimit } from '../http.js';
+import { asyncRoute, concurrencyLimit, HttpError, rateLimit } from '../http.js';
 import { ReportSnapshot } from '../models/AiAuto.js';
 import { PeriodError, REPORT_KINDS, type PeriodParams, type ReportKind } from '../ai/reports/period.js';
 import { generateReport, listReports, storeReport } from '../ai/reports/runtime.js';
@@ -24,6 +24,8 @@ const router = Router();
 router.use(authenticateToken);
 router.use(requireGate);
 const perUser = (req: unknown) => (req as AuthRequest).userId || 'x';
+// MACROFASE 06 (E/G): generar un informe recorre mucho historial; dos a la vez por persona y pocas en total.
+const generating = concurrencyLimit(2, 6, (req) => `report:${perUser(req)}`);
 const oid = (id: string) => new mongoose.Types.ObjectId(id);
 
 function paramsOf(body: unknown): { kind: ReportKind; params: PeriodParams } {
@@ -59,7 +61,7 @@ function validId(id: string) {
   return oid(id);
 }
 
-router.post('/preview', rateLimit(30, 10 * 60_000, perUser), asyncRoute(async (req, res) => {
+router.post('/preview', rateLimit(30, 10 * 60_000, perUser), generating, asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
   const report = await build(userId, req.body);
   // Redacción con IA solo si se pide expresamente; si no cuadra o falla, se queda el resumen determinista.
@@ -71,7 +73,7 @@ router.get('/', asyncRoute(async (req, res) => {
   res.json({ reports: await listReports(owner(req as AuthRequest)) });
 }));
 
-router.post('/', rateLimit(20, 60 * 60_000, perUser), asyncRoute(async (req, res) => {
+router.post('/', rateLimit(20, 60 * 60_000, perUser), generating, asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
   const report = await build(userId, req.body);
   const supersedes = typeof req.body?.supersedes === 'string' ? req.body.supersedes : null;

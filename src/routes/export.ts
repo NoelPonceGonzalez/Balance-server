@@ -7,14 +7,19 @@ import { Plan } from '../models/Plan.js';
 import { Snapshot } from '../models/Snapshot.js';
 import { User } from '../models/User.js';
 import { authenticateToken, requireGate, type AuthRequest } from '../middleware/auth.js';
-import { asyncRoute, HttpError } from '../http.js';
+import { asyncRoute, concurrencyLimit, HttpError, rateLimit } from '../http.js';
 
 const router = Router();
+
+// MACROFASE 06 (E): una exportación completa es cara; nadie necesita más de unas pocas por hora ni dos a la vez.
+const perUser = (req: unknown) => `export:${(req as AuthRequest).userId || 'x'}`;
+const exportLimits = [rateLimit(20, 60 * 60 * 1000, perUser, 'Has pedido muchas exportaciones. Espera un rato.'), concurrencyLimit(1, 4, perUser)];
 
 router.get(
   '/',
   authenticateToken,
   requireGate,
+  ...exportLimits,
   asyncRoute(async (req, res) => {
     const userId = (req as AuthRequest).userId;
     const user = await User.findById(userId).select('name email theme timezone');

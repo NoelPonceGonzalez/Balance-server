@@ -3,8 +3,10 @@ import cors from 'cors';
 import fs from 'fs';
 import path from 'path';
 import { connectDB, isDbConnected } from './config/database.js';
-import { config, isCorsOriginAllowed } from './config/env.js';
-import { HttpError } from './http.js';
+import crypto from 'crypto';
+import { config, isCorsOriginAllowed, security } from './config/env.js';
+import { HttpError, ipKey, rateLimit, useRateStore } from './http.js';
+import { MongoRateStore } from './ops/rate-store-mongo.js';
 import authRoutes from './routes/auth.js';
 import accountRoutes from './routes/accounts.js';
 import holdingRoutes from './routes/holdings.js';
@@ -35,16 +37,29 @@ import { startAutomationLoop } from './ai/auto/runtime.js';
 import { startSkinportFeed } from './services/skinport-feed.js';
 
 const app = express();
-app.set('trust proxy', 1);
+// MACROFASE 06 (C): saltos de proxy configurables (TRUST_PROXY_HOPS, 1 por defecto como hasta ahora).
+app.set('trust proxy', security.trustProxyHops);
 app.disable('x-powered-by');
 
-app.use((_req, res, next) => {
+app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(), payment=()');
+  // MACROFASE 06 (C.2): la API solo devuelve datos; ningún contenido suyo debe ejecutarse ni enmarcarse.
+  // La web servida con CLIENT_DIST no lleva esta política (la suya va en vercel.json).
+  if (req.path.startsWith('/api') || req.path.startsWith('/health')) {
+    res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+    res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
+  }
+  if (security.hsts && req.secure) res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
   next();
 });
+
+// MACROFASE 06 (E): límites compartidos entre instancias solo si se pide; la clave se guarda resumida.
+if (security.rateLimitStore === 'mongo') {
+  useRateStore(new MongoRateStore((key) => crypto.createHmac('sha256', config.jwtSecret).update(key).digest('hex')));
+}
 
 app.use(
   cors({
@@ -59,6 +74,9 @@ app.use(express.json({ limit: '1mb' }));
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', db: isDbConnected() ? 'connected' : 'disconnected', app: 'patrimonio' });
 });
+
+// MACROFASE 06 (E): red de seguridad por origen, muy por encima del uso normal (la app hace decenas por minuto).
+app.use('/api', rateLimit(1200, 60_000, ipKey('api'), 'Demasiadas peticiones seguidas. Espera un momento.'));
 
 app.use('/api', (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -122,9 +140,15 @@ const start = async () => {
   startAutomationLoop();
   startSummaryLoop();
   startSkinportFeed();
-  app.listen(config.port, '0.0.0.0', () => {
-    console.log(`✅ Patrimonio API en http://0.0.0.0:${config.port}`);
+  // MACROFASE 06 (C): HOST configurable (0.0.0.0 por defecto, como hasta ahora; 127.0.0.1 detrás de un proxy HTTPS).
+  const server = app.listen(config.port, security.host, () => {
+    console.log(`✅ Patrimonio API en http://${security.host}:${config.port}`);
   });
+  // MACROFASE 06 (E): una petición no puede tardar indefinidamente en llegar (cuerpos lentos).
+  // No afecta a respuestas largas como el streaming de la IA.
+  server.headersTimeout = 20_000;
+  server.requestTimeout = 60_000;
+  server.keepAliveTimeout = 65_000;
 };
 
 void start();

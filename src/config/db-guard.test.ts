@@ -37,3 +37,12 @@ test('el error no enseña la cadena de conexión', () => {
     assert.ok(!String((error as Error).message).includes('usuario'));
   }
 });
+
+test('MACROFASE 06: patrimonio_staging solo con NODE_ENV=staging exacto', () => {
+  assert.equal(assertDatabaseAllowed('staging', 'patrimonio_staging'), 'patrimonio_staging');
+  for (const env of ['development', 'test', undefined, '', 'Staging', 'STAGING', 'staging ']) {
+    assert.throws(() => assertDatabaseAllowed(env, 'patrimonio_staging'), /Fuera de producción/);
+  }
+  assert.throws(() => assertDatabaseAllowed('staging', 'patrimonio'), /Fuera de producción/);
+  assert.throws(() => assertDatabaseAllowed('staging', 'powerlifting'), /Powerlifting/);
+});
