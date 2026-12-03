@@ -5,7 +5,11 @@ import path from 'path';
 import { connectDB, isDbConnected } from './config/database.js';
 import crypto from 'crypto';
 import { config, isCorsOriginAllowed, security } from './config/env.js';
-import { HttpError, ipKey, rateLimit, useRateStore } from './http.js';
+import { HttpError, ipKey, onRateLimited, rateLimit, useRateStore } from './http.js';
+import type { AuthRequest } from './middleware/auth.js';
+import { configureLog, logEvent, operationOf, pseudonym, requestIdOf } from './ops/log.js';
+import { count, recordRequest } from './ops/metrics.js';
+import { errorCode, onJobFailure } from './ops/jobs.js';
 import { MongoRateStore } from './ops/rate-store-mongo.js';
 import { useLeaseStore } from './ops/jobs.js';
 import { MongoLeaseStore } from './ops/lease-mongo.js';
@@ -39,6 +43,11 @@ import { startAutomationLoop } from './ai/auto/runtime.js';
 import { startSkinportFeed } from './services/skinport-feed.js';
 
 const app = express();
+// MACROFASE 06 (H): registro estructurado sin datos personales; el usuario va con seudónimo.
+configureLog({ pseudonymKey: config.jwtSecret });
+onRateLimited(() => count('rate_limited'));
+onJobFailure((entry) => logEvent({ svc: 'jobs', op: entry.job, result: 'failed', code: entry.code }));
+
 // MACROFASE 06 (C): saltos de proxy configurables (TRUST_PROXY_HOPS, 1 por defecto como hasta ahora).
 app.set('trust proxy', security.trustProxyHops);
 app.disable('x-powered-by');
@@ -55,6 +64,25 @@ app.use((req, res, next) => {
     res.setHeader('Cross-Origin-Resource-Policy', 'same-site');
   }
   if (security.hsts && req.secure) res.setHeader('Strict-Transport-Security', 'max-age=63072000; includeSubDomains');
+  next();
+});
+
+// MACROFASE 06 (H): identificador de petición (se devuelve en X-Request-Id), métricas por operación y,
+// con ACCESS_LOG, una línea por petición: operación como patrón de ruta, estado, duración y seudónimo. Sin cuerpos.
+app.use((req, res, next) => {
+  const started = process.hrtime.bigint();
+  const rid = requestIdOf(req.get('x-request-id'));
+  res.locals.rid = rid;
+  res.setHeader('X-Request-Id', rid);
+  res.on('finish', () => {
+    const ms = Number(process.hrtime.bigint() - started) / 1e6;
+    if (!req.path.startsWith('/api') && !req.path.startsWith('/health')) return;
+    const op = operationOf(req.method, req.baseUrl, req.route?.path);
+    recordRequest(op, res.statusCode, ms);
+    if (security.accessLog) {
+      logEvent({ svc: 'api', op, rid, status: res.statusCode, ms: Math.round(ms), user: pseudonym((req as AuthRequest).userId) });
+    }
+  });
   next();
 });
 
@@ -75,6 +103,14 @@ app.use(express.json({ limit: '1mb' }));
 
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', db: isDbConnected() ? 'connected' : 'disconnected', app: 'patrimonio' });
+});
+// MACROFASE 06 (H.3): vivo (el proceso responde) y listo (puede atender: base conectada). Sin detalles internos.
+app.get('/health/live', (_req, res) => {
+  res.json({ status: 'ok' });
+});
+app.get('/health/ready', (_req, res) => {
+  const ready = isDbConnected();
+  res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'degraded' });
 });
 
 // MACROFASE 06 (E): red de seguridad por origen, muy por encima del uso normal (la app hace decenas por minuto).
@@ -124,12 +160,20 @@ if (clientDist && fs.existsSync(clientDist)) {
 }
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  // Cuerpo JSON mal formado o demasiado grande: error del cliente, no del servidor.
+  const parse = err as { type?: string; status?: number };
+  if (parse?.type === 'entity.parse.failed' || parse?.type === 'entity.too.large') {
+    res.status(parse.status || 400).json({ error: parse.type === 'entity.too.large' ? 'Lo enviado es demasiado grande.' : 'Lo enviado no es válido.' });
+    return;
+  }
   if (err instanceof HttpError) {
     res.status(err.status).json({ error: err.message, code: err.code });
     return;
   }
-  console.error(err);
-  res.status(500).json({ error: 'Error interno del servidor.' });
+  // MACROFASE 06 (H.1): sin el objeto completo (puede llevar valores del usuario): código, tipo y dónde ocurrió.
+  const where = err instanceof Error ? (err.stack || '').split('\n').slice(1, 2).join('').trim().slice(0, 160) : '';
+  logEvent({ svc: 'api', op: 'error', rid: res.locals.rid, code: errorCode(err), where });
+  res.status(500).json({ error: 'Error interno del servidor.', rid: res.locals.rid });
 });
 
 const start = async () => {
