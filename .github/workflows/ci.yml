@@ -1,0 +1,38 @@
+# MACROFASE 06 (O): validacion reproducible del servidor. Solo se ejecuta a mano o en pull requests:
+# no despliega, no usa secretos, no conecta con ninguna base real (la integracion usa MongoDB en memoria).
+# Se activa al subir este archivo a GitHub; hasta entonces no hace nada.
+name: ci-servidor
+on:
+  workflow_dispatch:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: ci-servidor-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NODE_ENV: test
+      MONGODB_URI: mongodb://127.0.0.1:27017/patrimonio_test
+      JWT_SECRET: ci-only-not-a-secret-ci-only-not-a-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Dependencias bloqueadas
+        run: npm ci --no-audit --no-fund
+      - name: TypeScript
+        run: npx tsc --noEmit -p .
+      - name: Unitarias (incluye aislamiento, indices, catalogo de datos, sesiones y adversariales)
+        run: npm test
+      - name: Integracion (MongoDB en memoria)
+        run: npm run test:integration
+      - name: Build
+        run: npm run build
+      - name: Auditoria de dependencias de produccion (informativa)
+        run: npm audit --omit=dev || true
