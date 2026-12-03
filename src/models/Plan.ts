@@ -29,6 +29,8 @@ const PlanSchema = new mongoose.Schema(
             color: { type: String, required: true, maxlength: 16 },
             contributed: { type: Number, default: 0 },
             pocket: { type: Number, default: 0 },
+            // MACROFASE 08 (M): borró su cuenta; su línea se conserva anonimizada para que las cuentas cuadren.
+            departedAt: { type: Date, default: null },
           },
           { _id: false },
         ),

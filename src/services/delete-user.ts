@@ -6,7 +6,6 @@ import { Holding } from '../models/Holding.js';
 import { Movement } from '../models/Movement.js';
 import { Notification } from '../models/Notification.js';
 import { SavedOffer } from '../models/SavedOffer.js';
-import { Plan } from '../models/Plan.js';
 import { Snapshot } from '../models/Snapshot.js';
 import { TrackedListing } from '../models/TrackedListing.js';
 import { User } from '../models/User.js';
@@ -34,14 +33,16 @@ import { SkinWatch } from '../models/SkinWatch.js';
 import { Watch } from '../models/Watch.js';
 import { AuthSession } from '../models/AuthSession.js';
 import { AdminGrant } from '../models/AdminGrant.js';
+import { resolveSharedPlansOnDelete } from './shared-departure.js';
 
 export async function deleteUserData(userId: string): Promise<void> {
   const mine = { userId };
+  // B054: los planes personales se borran; los compartidos con más gente se conservan con esta persona anonimizada.
+  await resolveSharedPlansOnDelete(String(userId));
   await Promise.all([
     Account.deleteMany(mine),
     Holding.deleteMany(mine),
     Movement.deleteMany(mine),
-    Plan.deleteMany(mine),
     Extra.deleteMany(mine),
     Wallet.deleteMany(mine),
     Snapshot.deleteMany(mine),
