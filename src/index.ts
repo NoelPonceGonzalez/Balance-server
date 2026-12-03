@@ -14,6 +14,7 @@ import { MongoRateStore } from './ops/rate-store-mongo.js';
 import { useLeaseStore } from './ops/jobs.js';
 import { MongoLeaseStore } from './ops/lease-mongo.js';
 import { applyRetention, retentionPolicy } from './privacy/retention.js';
+import adminRoutes from './security/admin-api.js';
 import { runJob } from './ops/jobs.js';
 import authRoutes from './routes/auth.js';
 import accountRoutes from './routes/accounts.js';
@@ -149,6 +150,8 @@ app.use('/api/ai/invest', aiInvestRoutes);
 app.use('/api/ai/auto', aiAutoRoutes);
 app.use('/api/ai/reports', aiReportsRoutes);
 app.use('/api/ai', aiRoutes);
+// MACROFASE 06 (L): administración interna solo si se activa expresamente (ver security/admin-api.ts).
+if (security.adminApi) app.use('/api/admin', adminRoutes);
 
 const clientDist = process.env.CLIENT_DIST?.trim();
 if (clientDist && fs.existsSync(clientDist)) {

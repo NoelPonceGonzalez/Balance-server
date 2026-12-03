@@ -28,6 +28,9 @@ const ReservationSchema = new mongoose.Schema(
     uncertainAt: { type: Date, default: null },
     reconciledAt: { type: Date, default: null },
     actualMicro: { type: Number, default: null },
+    /** MACROFASE 06 (M.2): referencia del panel o factura del proveedor con la que se concilió, y quién lo hizo. */
+    evidence: { type: String, default: null, maxlength: 200 },
+    reconciledBy: { type: String, default: null, maxlength: 80 },
   },
   { timestamps: true, versionKey: false },
 );

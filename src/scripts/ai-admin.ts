@@ -5,7 +5,8 @@
  *
  *   npx tsx src/scripts/ai-admin.ts uso [--dias 30] [--usuario <id>]     métricas agregadas (sin contenido)
  *   npx tsx src/scripts/ai-admin.ts inciertas                            reservas inciertas (pudieron cobrarse)
- *   npx tsx src/scripts/ai-admin.ts conciliar <reserva> <usd> --actor <quién> [--aplicar]
+ *   npx tsx src/scripts/ai-admin.ts conciliar <reserva> <usd> --evidencia <ref. del proveedor> --actor <quién> [--aplicar]
+ *   npx tsx src/scripts/ai-admin.ts rol <usuario> [--rol viewer|operator|ninguno] [--dias N] --actor <quién> [--aplicar]
  *   npx tsx src/scripts/ai-admin.ts plan <usuario>                       ver plan y capacidades
  *   npx tsx src/scripts/ai-admin.ts plan <usuario> [--plan p] [--hasta AAAA-MM-DD|nunca] [--estado activo|suspendido]
  *        [--experimental si|no] [--modelos a,b|todos] [--apagar f1,f2|ninguna] [--limites '{"userDailyUsd":0.05}']
@@ -23,7 +24,7 @@ import mongoose from 'mongoose';
 import { config } from '../config/env.js';
 import { connectDB, isDbConnected } from '../config/database.js';
 import { PRODUCTION_DATABASE } from '../config/db-guard.js';
-import { AdminInputError, entitlementPatch, flagsPatch, parseAdminArgs, reconcileAmount, usageMetrics, type UsageRow } from '../ai/admin.js';
+import { AdminInputError, entitlementPatch, flagsPatch, parseAdminArgs, usageMetrics, type UsageRow } from '../ai/admin.js';
 import { DEFAULT_LIMITS } from '../ai/config.js';
 import { resolveEntitlement, type EntitlementRecord } from '../ai/entitlements.js';
 import { MongoBudgetLedger } from '../ai/store-mongo.js';
@@ -31,6 +32,8 @@ import { AiEntitlement } from '../models/AiAccess.js';
 import { AiAdminLog, AiFlags } from '../models/AiAdmin.js';
 import { AiReservation } from '../models/AiBudget.js';
 import { AiUsage } from '../models/AiUsage.js';
+import { AdminGrant } from '../models/AdminGrant.js';
+import { planReconcile } from '../ai/reconcile-service.js';
 
 void config;
 let args;
@@ -42,7 +45,7 @@ try {
 }
 const { command, positional, options, apply, production } = args;
 const changes = Object.keys(options).some((key) => key !== 'actor');
-const writes = command === 'conciliar' || ((command === 'plan' || command === 'indicadores') && changes);
+const writes = command === 'conciliar' || ((command === 'plan' || command === 'indicadores' || command === 'rol') && changes);
 
 if (command === 'ayuda' || !['uso', 'inciertas', 'conciliar', 'plan', 'indicadores', 'registro'].includes(command)) {
   console.log('Uso: ai-admin uso | inciertas | conciliar <reserva> <usd> | plan <usuario> [...] | indicadores [...] | registro. Ver la cabecera del archivo.');
@@ -97,16 +100,19 @@ try {
 
   if (command === 'conciliar') {
     const [id, usd] = positional;
-    if (!id || usd === undefined) throw new AdminInputError('Uso: conciliar <reserva> <usd>.');
-    const micro = reconcileAmount(usd);
+    if (!id || usd === undefined) throw new AdminInputError('Uso: conciliar <reserva> <usd> --evidencia "<referencia del panel o factura>".');
     const reservation = mongoose.isValidObjectId(id) ? await AiReservation.findById(id).lean() : null;
-    if (!reservation || reservation.status !== 'uncertain') throw new AdminInputError('Esa reserva no existe o no está incierta.');
-    show('Antes', { status: reservation.status, peorCasoMicro: reservation.micro });
-    show('Después', { status: 'reconciled', confirmadoMicro: micro, diferenciaMicro: micro - reservation.micro });
+    // MACROFASE 06 (M.2): sin evidencia del proveedor no se concilia (no se inventan costes).
+    const plan = planReconcile(reservation ? { status: reservation.status, micro: reservation.micro } : null, { usd, evidence: options.evidencia, actor: options.actor });
+    const micro = plan.actualMicro;
+    if (plan.warning) console.log(`Aviso: ${plan.warning}`);
+    show('Antes', { status: reservation!.status, peorCasoMicro: reservation!.micro });
+    show('Después', { status: 'reconciled', confirmadoMicro: micro, diferenciaMicro: micro - reservation!.micro });
     if (!apply) { console.log('Simulación: no se ha cambiado nada. Repite con --aplicar.'); await done(); }
     const ok = await new MongoBudgetLedger().reconcile(id, micro);
     if (!ok) throw new AdminInputError('No se pudo conciliar (¿ya conciliada?).');
-    await log('reconcile', String(reservation.userId), { micro: reservation.micro }, { micro });
+    await AiReservation.updateOne({ _id: id }, { $set: { evidence: plan.evidence, reconciledBy: plan.actor } });
+    await log('reconcile', String(reservation!.userId), { micro: reservation!.micro }, { micro, evidence: plan.evidence });
     console.log('Conciliada.');
     await done();
   }
@@ -140,6 +146,29 @@ try {
     await AiFlags.updateOne({ key: 'global' }, { $set: { ...next, updatedBy: String(options.actor).slice(0, 80) } }, { upsert: true });
     await log('flags', null, current, next);
     console.log('Indicadores actualizados.');
+    await done();
+  }
+
+  // MACROFASE 06 (L): roles de la administración interna (solo aquí; nunca por la API).
+  //   rol <usuario>                          → ver
+  //   rol <usuario> --rol viewer|operator|ninguno [--dias N] --actor <quién> [--aplicar]
+  if (command === 'rol') {
+    const [userId] = positional;
+    if (!userId || !mongoose.isValidObjectId(userId)) throw new AdminInputError('Uso: rol <usuario> [--rol viewer|operator|ninguno].');
+    const current = await AdminGrant.findOne({ userId }).lean();
+    show('Actual', current ? { roles: current.roles, caduca: current.expiresAt, revocado: current.revokedAt } : 'sin rol');
+    if (!writes) await done();
+    const role = options.rol;
+    if (!['viewer', 'operator', 'ninguno'].includes(role)) throw new AdminInputError('--rol debe ser viewer, operator o ninguno.');
+    const days = options.dias ? Math.min(365, Math.max(1, Number(options.dias))) : null;
+    const next = role === 'ninguno'
+      ? { roles: [], revokedAt: new Date(), grantedBy: String(options.actor).slice(0, 80) }
+      : { roles: [role], revokedAt: null, expiresAt: days ? new Date(Date.now() + days * 86_400_000) : null, grantedBy: String(options.actor).slice(0, 80) };
+    show('Después', next);
+    if (!apply) { console.log('Simulación: no se ha cambiado nada. Repite con --aplicar.'); await done(); }
+    await AdminGrant.updateOne({ userId }, { $set: next }, { upsert: true });
+    await log('admin-role', userId, current ? { roles: current.roles } : null, { roles: next.roles, expiresAt: (next as { expiresAt?: Date | null }).expiresAt ?? null });
+    console.log('Rol actualizado.');
     await done();
   }
 

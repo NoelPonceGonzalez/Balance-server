@@ -33,6 +33,7 @@ import { Receipt } from '../models/Receipt.js';
 import { SkinWatch } from '../models/SkinWatch.js';
 import { Watch } from '../models/Watch.js';
 import { AuthSession } from '../models/AuthSession.js';
+import { AdminGrant } from '../models/AdminGrant.js';
 
 export async function deleteUserData(userId: string): Promise<void> {
   const mine = { userId };
@@ -79,6 +80,7 @@ export async function deleteUserData(userId: string): Promise<void> {
     SkinWatch.deleteMany(mine),
     IdempotencyRecord.deleteMany(mine),
     AuthSession.deleteMany(mine),
+    AdminGrant.deleteMany(mine),
     // MACROFASE 05 (J/M): el registro de administración se conserva (auditoría) pero sin identificar a la persona.
     AiAdminLog.updateMany({ target: String(userId) }, { $set: { target: '(cuenta eliminada)' } }),
   ]);
