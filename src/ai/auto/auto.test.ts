@@ -177,3 +177,42 @@ describe('M05 C — clasificación asistida', () => {
     assert.notEqual(out.source, 'personal');
   });
 });
+
+describe('M05 — textos legibles (cifras y fechas en español)', async () => {
+  const { eurText, dayText, plural } = await import('./text.js');
+  it('euros con coma decimal y miles; fechas dd/mm/aaaa; plurales', () => {
+    assert.equal(eurText(13.99), '13,99 €');
+    assert.equal(eurText(1234.5), '1.235 €');
+    assert.equal(eurText(-45.5), '−45,50 €');
+    assert.equal(dayText('2026-11-05'), '05/11/2026');
+    assert.equal(plural(1, 'movimiento', 'movimientos'), '1 movimiento');
+  });
+  it('las sugerencias y avisos no muestran decimales con punto, fechas ISO ni ids internos', () => {
+    const changes = recurringChanges(series, moves, FIXTURE_TODAY, []);
+    const anomalies = detectAnomalies({ moves, today: FIXTURE_TODAY, categories: FIXTURE_CATEGORIES, budgets: [], recurringChanges: changes, recurringKeys: series.map((row) => row.key), periodicKeys: [], snapshots: [], concentration: null, quality: { unknown: 1, uncategorized: 0, review: 0 } });
+    const texts = [...changes.flatMap((row) => [row.detail, ...row.evidence]), ...anomalies.flatMap((row) => [row.what, ...row.evidence])];
+    assert.ok(texts.length > 3);
+    for (const text of texts) {
+      assert.ok(!/\d\.\d{2} €/.test(text), text);
+      assert.ok(!/\b\d{4}-\d{2}-\d{2}\b/.test(text), text);
+      assert.ok(!/Movimiento m?\d+/.test(text), text);
+    }
+    assert.ok(texts.some((text) => text.includes('1 movimiento sin cambio')));
+  });
+});
+
+describe('M05 — suscripciones frente a pagos recurrentes', () => {
+  it('el alquiler y la compra semanal son recurrentes, no suscripciones', () => {
+    const view = savingsView(series, recurringChanges(series, moves, FIXTURE_TODAY, []), [{ name: 'Spotify', monthly: 10.99, annual: 131.88 }]);
+    const rent = series.find((row) => /alquiler/i.test(row.name));
+    assert.ok(rent && rent.status !== 'dismissed');
+    assert.ok(view.recurringMonthly >= view.subscriptionsMonthly + (rent?.monthly ?? 0) - 0.01);
+    assert.ok(view.subscriptionsMonthly < 200, `suscripciones ${view.subscriptionsMonthly}`);
+  });
+  it('palabras completas: «dir» (gimnasio) no confunde «Dirección»', async () => {
+    const { isSubscriptionLike } = await import('./recurring.js');
+    assert.equal(isSubscriptionLike({ name: 'Dirección general de tráfico', category: 'Coche' }), false);
+    assert.equal(isSubscriptionLike({ name: 'NETFLIX.COM', category: '' }), true);
+    assert.equal(isSubscriptionLike({ name: 'Club de lectura', category: 'Suscripciones' }), true);
+  });
+});

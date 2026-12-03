@@ -8,6 +8,7 @@
  *  · Una anomalía no es fraude: lenguaje informativo, sin acusar a comercios ni personas.
  *  · No se repite un hecho que ya avisa otro detector (presupuesto superado, efectivo justo para los pagos).
  */
+import { dayText, eurText, plural } from './text.js';
 import { categoryKey, monthBounds, rootCategory, shiftMonth, type CategoryNode, type PfMove } from '../../domain/personal-finance.js';
 import { merchantKey } from './merchant.js';
 import { untrusted } from '../redact.js';
@@ -51,10 +52,7 @@ export interface AnomalyInput {
 }
 
 const r2 = (value: number) => Math.round(value * 100) / 100;
-const eur = (value: number) => {
-  const rounded = Math.abs(value) >= 100 ? Math.round(value) : Math.round(value * 100) / 100;
-  return `${rounded.toLocaleString('es-ES', { minimumFractionDigits: Number.isInteger(rounded) ? 0 : 2, maximumFractionDigits: 2 })} €`;
-};
+const eur = eurText;
 const pct = (share: number) => `${Math.round(share * 100)} %`;
 const day = (value: string) => value.slice(0, 10);
 
@@ -209,9 +207,9 @@ export function detectAnomalies(input: AnomalyInput): Anomaly[] {
     out.push({
       key: `concentration:${input.today.slice(0, 7)}`, kind: 'concentration-rise', priority: 3, level: 'media',
       title: 'Tu cartera está más concentrada',
-      what: `La mayor posición pesa ahora el ${pct(conc.now)} del valor de tus posiciones, frente al ${pct(conc.before)} del ${conc.beforeDay}.`,
+      what: `La mayor posición pesa ahora el ${pct(conc.now)} del valor de tus posiciones, frente al ${pct(conc.before)} del ${dayText(conc.beforeDay as string)}.`,
       comparedTo: 'Primera foto de observaciones de cartera en los últimos 90 días',
-      evidence: [`${conc.beforeDay}: ${pct(conc.before)}`, `Hoy: ${pct(conc.now)}`],
+      evidence: [`${dayText(conc.beforeDay as string)}: ${pct(conc.before)}`, `Hoy: ${pct(conc.now)}`],
       limitations: ['Puede deberse a cambios de precio y no a compras'],
       impact: null,
     });
@@ -256,9 +254,9 @@ export function detectAnomalies(input: AnomalyInput): Anomaly[] {
         out.push({
           key: `dup:${a.id}:${b.id}`, kind: 'possible-duplicate', priority: 2, level: 'baja',
           title: 'Dos gastos iguales casi seguidos',
-          what: `Dos gastos de ${eur(a.eur as number)} con el mismo concepto («${untrusted(a.description || '', 40)}») el ${day(a.date)} y el ${day(b.date)}.`,
+          what: `Dos gastos de ${eur(a.eur as number)} con el mismo concepto («${untrusted(a.description || '', 40)}») el ${dayText(a.date)} y el ${dayText(b.date)}.`,
           comparedTo: 'Mismo concepto, importe y cuenta en dos días o menos',
-          evidence: [`Movimiento ${a.id}`, `Movimiento ${b.id}`],
+          evidence: [`${dayText(a.date)}: ${eur(a.eur as number)}`, `${dayText(b.date)}: ${eur(b.eur as number)}`],
           limitations: ['Puede ser correcto (dos compras iguales); compruébalo antes de cambiar nada'],
           impact: a.eur,
         });
@@ -272,7 +270,7 @@ export function detectAnomalies(input: AnomalyInput): Anomaly[] {
     out.push({
       key: `quality:${current}`, kind: 'incomplete-data', priority: 3, level: 'alta',
       title: 'Datos del mes incompletos',
-      what: [q.unknown ? `${q.unknown} movimientos sin cambio a euros` : '', q.uncategorized >= 5 ? `${q.uncategorized} gastos sin categoría` : '', q.review >= 5 ? `${q.review} movimientos por revisar` : ''].filter(Boolean).join(', ') + '.',
+      what: [q.unknown ? `${plural(q.unknown, 'movimiento', 'movimientos')} sin cambio a euros` : '', q.uncategorized >= 5 ? `${q.uncategorized} gastos sin categoría` : '', q.review >= 5 ? `${q.review} movimientos por revisar` : ''].filter(Boolean).join(', ') + '.',
       comparedTo: 'Movimientos de este mes',
       evidence: [],
       limitations: ['Las cifras del mes pueden cambiar al completarlos'],

@@ -10,11 +10,12 @@
  *  · Lo descartado no vuelve con la misma clave; un rechazo no autoriza nada sobre otras operaciones.
  *  · Sin IA obligatoria: todo lo de aquí es determinista.
  */
+import { eurText } from './text.js';
 import type { CategoryNode, PfMove } from '../../domain/personal-finance.js';
 import { detectAnomalies, type Anomaly } from './anomalies.js';
 import { merchantKey } from './merchant.js';
 import { incomePatterns, savingsPatterns, spendingPatterns, type PlanningLike } from './patterns.js';
-import { detectRecurring, recurringChanges, savingsView, type FixedRef, type RecurringChange, type RecurringSeries, type SavingsView } from './recurring.js';
+import { isSubscriptionLike, detectRecurring, recurringChanges, savingsView, type FixedRef, type RecurringChange, type RecurringSeries, type SavingsView } from './recurring.js';
 
 export const AUTO_RULES_VERSION = 'auto-2026-12-03';
 export const AUTOMATION_KINDS = ['recurring', 'anomalies', 'savings'] as const;
@@ -97,9 +98,9 @@ export function draftsOf(analysis: Analysis, kinds: string[]): SuggestionDraft[]
       out.push({
         key: `recurring:${row.key}`, kind: 'recurring', priority: 3,
         title: `¿${row.name} es un gasto fijo?`,
-        body: `${row.count} cargos ${row.cadence === 'monthly' ? 'mensuales' : 'periódicos'} de unos ${row.amount.toFixed(2)} € (≈ ${row.monthly.toFixed(2)} € al mes). Puedes convertirlo en un fijo o marcarlo como suscripción.`,
+        body: `${row.count} cargos ${row.cadence === 'monthly' ? 'mensuales' : 'periódicos'} de unos ${eurText(row.amount)} (≈ ${eurText(row.monthly)} al mes). Puedes convertirlo en un fijo${isSubscriptionLike(row) ? ' o marcarlo como suscripción' : ''}.`,
         evidence: { ...row.evidence, cadence: row.cadence },
-        payload: { seriesKey: row.key, name: row.name, amount: row.amount, cadence: row.cadence, intervalDays: row.intervalDays, dayOfMonth: Number(row.lastDate.slice(8, 10)), lastDate: row.lastDate, nextEstimated: row.nextEstimated, category: row.category, monthly: row.monthly, annual: row.annual, direction: row.direction },
+        payload: { seriesKey: row.key, subscriptionLike: isSubscriptionLike(row), name: row.name, amount: row.amount, cadence: row.cadence, intervalDays: row.intervalDays, dayOfMonth: Number(row.lastDate.slice(8, 10)), lastDate: row.lastDate, nextEstimated: row.nextEstimated, category: row.category, monthly: row.monthly, annual: row.annual, direction: row.direction },
       });
     }
     for (const change of analysis.changes) {
@@ -113,7 +114,7 @@ export function draftsOf(analysis: Analysis, kinds: string[]): SuggestionDraft[]
   }
   if (kinds.includes('savings')) {
     for (const overlap of analysis.savings.overlaps) {
-      out.push({ key: `saving:overlap:${overlap.group}:${overlap.services.sort().join('|')}`, kind: 'saving', priority: 3, title: `Varios servicios de ${overlap.group}`, body: `${overlap.services.join(', ')}: unos ${overlap.monthly.toFixed(2)} € al mes en total. Solo tú sabes si los usas todos.`, evidence: { services: overlap.services }, payload: { monthly: overlap.monthly, annual: Math.round(overlap.monthly * 1200) / 100 } });
+      out.push({ key: `saving:overlap:${overlap.group}:${overlap.services.sort().join('|')}`, kind: 'saving', priority: 3, title: `Varios servicios de ${overlap.group}`, body: `${overlap.services.join(', ')}: unos ${eurText(overlap.monthly)} al mes en total. Solo tú sabes si los usas todos.`, evidence: { services: overlap.services }, payload: { monthly: overlap.monthly, annual: Math.round(overlap.monthly * 1200) / 100 } });
     }
   }
   return out;

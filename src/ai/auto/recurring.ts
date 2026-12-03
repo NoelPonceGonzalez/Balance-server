@@ -8,8 +8,9 @@
  *  · Cambios: subida de importe, nueva, no vista desde hace más de un ciclo y medio (nunca «cancelada»), cobro
  *    repetido sospechoso, cambio de frecuencia y peso en un presupuesto.
  */
+import { dayText, eurText, plural } from './text.js';
 import { equivalentCost, type PfMove } from '../../domain/personal-finance.js';
-import { merchantKey, merchantLabel, sameMerchant } from './merchant.js';
+import { merchantKey, merchantLabel, normalizeText, sameMerchant } from './merchant.js';
 
 export type Cadence = 'weekly' | 'monthly' | 'quarterly' | 'semiannual' | 'annual' | 'variable';
 export type Evidence = 'alta' | 'media' | 'baja';
@@ -232,9 +233,9 @@ export function recurringChanges(series: RecurringSeries[], moves: PfMove[], tod
         out.push({
           key: `price:${row.key}:${row.lastDate}`, kind: 'price-increase', seriesKey: row.key,
           title: `${row.name}: el importe ha subido`,
-          detail: `El último cargo (${row.lastDate}) fue de ${last.toFixed(2)} € frente a ${base.toFixed(2)} € habituales.`,
+          detail: `El último cargo (${dayText(row.lastDate)}) fue de ${eurText(last)} frente a ${eurText(base)} habituales.`,
           impactMonthly: row.cadence === 'monthly' ? r2(last - base) : null,
-          evidence: [`${previous.length} cargos anteriores de ${base.toFixed(2)} €`],
+          evidence: [`${plural(previous.length, 'cargo anterior', 'cargos anteriores')} de ${eurText(base)}`],
         });
       }
     }
@@ -242,7 +243,7 @@ export function recurringChanges(series: RecurringSeries[], moves: PfMove[], tod
       out.push({
         key: `new:${row.key}`, kind: 'new', seriesKey: row.key,
         title: `Posible nueva recurrencia: ${row.name}`,
-        detail: `${row.count} cargos desde ${row.firstDate}, ${CADENCE_LABEL[row.cadence].toLowerCase()}, unos ${row.amount.toFixed(2)} €.`,
+        detail: `${plural(row.count, 'cargo', 'cargos')} desde el ${dayText(row.firstDate)}, ${CADENCE_LABEL[row.cadence].toLowerCase()}, unos ${eurText(row.amount)}.`,
         impactMonthly: row.monthly, evidence: row.evidence.dates.map((date) => `Cargo el ${date}`),
       });
     }
@@ -251,8 +252,8 @@ export function recurringChanges(series: RecurringSeries[], moves: PfMove[], tod
       out.push({
         key: `not-seen:${row.key}:${row.lastDate}`, kind: 'not-seen', seriesKey: row.key,
         title: `${row.name}: sin cargos recientes`,
-        detail: `No hay cargos desde el ${row.lastDate} (lo habitual es cada ${row.intervalDays} días). Puede que se haya cambiado de cuenta o de forma de pago: Balance no sabe si se ha dado de baja.`,
-        impactMonthly: null, evidence: [`Último cargo: ${row.lastDate}`],
+        detail: `No hay cargos desde el ${dayText(row.lastDate)} (lo habitual es cada ${row.intervalDays} días). Puede que se haya cambiado de cuenta o de forma de pago: Balance no sabe si se ha dado de baja.`,
+        impactMonthly: null, evidence: [`Último cargo: ${dayText(row.lastDate)}`],
       });
     }
     const recent = row.evidence.dates.slice(-3);
@@ -273,8 +274,8 @@ export function recurringChanges(series: RecurringSeries[], moves: PfMove[], tod
       out.push({
         key: `budget:${row.key}:${budget.category}`, kind: 'budget-weight', seriesKey: row.key,
         title: `${row.name} pesa en el presupuesto de ${budget.category}`,
-        detail: `Unos ${row.monthly.toFixed(2)} € al mes de un presupuesto de ${budget.amount.toFixed(2)} € (${Math.round((row.monthly / budget.amount) * 100)} %).`,
-        impactMonthly: row.monthly, evidence: [`Coste mensual equivalente: ${row.monthly.toFixed(2)} €`],
+        detail: `Unos ${eurText(row.monthly)} al mes de un presupuesto de ${eurText(budget.amount)} (${Math.round((row.monthly / budget.amount) * 100)} %).`,
+        impactMonthly: row.monthly, evidence: [`Coste mensual equivalente: ${eurText(row.monthly)}`],
       });
     }
   }
@@ -290,7 +291,7 @@ export function recurringChanges(series: RecurringSeries[], moves: PfMove[], tod
       out.push({
         key: `dup:${key}:${move.date.slice(0, 10)}`, kind: 'duplicate-charge', seriesKey: key,
         title: `${name}: dos cargos casi seguidos`,
-        detail: `Dos cargos de ${move.eur.toFixed(2)} € el ${before.date.slice(0, 10)} y el ${move.date.slice(0, 10)}. Puede ser correcto (por ejemplo, dos servicios); revísalo con tu banco si no lo reconoces.`,
+        detail: `Dos cargos de ${eurText(move.eur)} el ${dayText(before.date)} y el ${dayText(move.date)}. Puede ser correcto (por ejemplo, dos servicios); revísalo con tu banco si no lo reconoces.`,
         impactMonthly: null, evidence: [before.id, move.id].map((id) => `Movimiento ${id}`),
       });
     }
@@ -309,8 +310,12 @@ const SERVICE_GROUPS: { group: string; words: string[] }[] = [
 ];
 
 export interface SavingsView {
+  /** Solo suscripciones: fijos marcados como suscripción y pagos repetidos de servicios conocidos o de la categoría Suscripciones. */
   subscriptionsMonthly: number;
   subscriptionsAnnual: number;
+  /** Todos los pagos repetidos detectados (alquiler, compras habituales…) más las suscripciones fijas. */
+  recurringMonthly: number;
+  recurringAnnual: number;
   increases: RecurringChange[];
   /** Categoría con más gasto recurrente y su parte del total recurrente. */
   concentration: { category: string; monthly: number; share: number } | null;
@@ -320,21 +325,39 @@ export interface SavingsView {
   notes: string[];
 }
 
+/** Coincidencia por palabra completa (no por trozos: «dir» no es «dirección»). */
+function hasWord(name: string, words: string[]): boolean {
+  const clean = (value: string) => normalizeText(value).replace(/[^a-z0-9ñ]+/g, ' ').trim();
+  const text = ` ${clean(name)} `;
+  return words.some((word) => text.includes(` ${clean(word)} `));
+}
+
+const SUBSCRIPTION_WORDS = SERVICE_GROUPS.flatMap((row) => row.words);
+
+/** Una serie es suscripción si es un servicio conocido o el usuario la tiene en una categoría de suscripciones. */
+export function isSubscriptionLike(row: Pick<RecurringSeries, 'name' | 'category'>): boolean {
+  return hasWord(row.name, SUBSCRIPTION_WORDS) || /suscrip/i.test(row.category || '');
+}
+
 export function savingsView(series: RecurringSeries[], changes: RecurringChange[], fixedSubscriptions: { name: string; monthly: number; annual: number }[]): SavingsView {
   const detected = series.filter((row) => row.direction === 'out' && (row.status === 'possible' || row.status === 'confirmed'));
-  const monthly = r2(detected.reduce((sum, row) => sum + row.monthly, 0) + fixedSubscriptions.reduce((sum, row) => sum + row.monthly, 0));
+  const fixedMonthly = fixedSubscriptions.reduce((sum, row) => sum + row.monthly, 0);
+  const monthly = r2(detected.filter(isSubscriptionLike).reduce((sum, row) => sum + row.monthly, 0) + fixedMonthly);
+  const recurringMonthly = r2(detected.reduce((sum, row) => sum + row.monthly, 0) + fixedMonthly);
   const byCategory = new Map<string, number>();
   for (const row of series.filter((item) => item.direction === 'out' && item.status !== 'dismissed')) byCategory.set(row.category || 'Sin categoría', (byCategory.get(row.category || 'Sin categoría') || 0) + row.monthly);
   const total = [...byCategory.values()].reduce((sum, value) => sum + value, 0);
   const top = [...byCategory.entries()].sort((a, b) => b[1] - a[1])[0];
   const overlaps = SERVICE_GROUPS.map(({ group, words }) => {
-    const hits = detected.filter((row) => words.some((word) => row.name.toLowerCase().includes(word)));
-    const fixedHits = fixedSubscriptions.filter((row) => words.some((word) => row.name.toLowerCase().includes(word)));
+    const hits = detected.filter((row) => hasWord(row.name, words));
+    const fixedHits = fixedSubscriptions.filter((row) => hasWord(row.name, words));
     return { group, services: [...hits.map((row) => row.name), ...fixedHits.map((row) => row.name)], monthly: r2(hits.reduce((s, r) => s + r.monthly, 0) + fixedHits.reduce((s, r) => s + r.monthly, 0)) };
   }).filter((row) => row.services.length >= 2);
   return {
     subscriptionsMonthly: monthly,
     subscriptionsAnnual: r2(monthly * 12),
+    recurringMonthly,
+    recurringAnnual: r2(recurringMonthly * 12),
     increases: changes.filter((row) => row.kind === 'price-increase'),
     concentration: top && total > 0 ? { category: top[0], monthly: r2(top[1]), share: Math.round((top[1] / total) * 1000) / 1000 } : null,
     overlaps,

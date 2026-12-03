@@ -89,7 +89,7 @@ export function spendingPatterns(input: PatternInput): SpendingPatterns {
   const unknown = sums.reduce((s, row) => s + row.unknown, 0);
   const evidence = (observations: number, dataUsed: string, needed = 6, extra: string[] = []): PatternEvidence => ({
     period, observations, coverage: { completeMonths: months.length, unknownMoves: unknown }, dataUsed, level: levelOf(months.length, needed),
-    limitations: [...(months.length < 3 ? ['Menos de tres meses completos: es pronto para hablar de patrón'] : []), ...(unknown ? [`${unknown} movimientos sin cambio a euros quedan fuera`] : []), ...extra],
+    limitations: [...(months.length < 3 ? ['Menos de tres meses completos: es pronto para hablar de patrón'] : []), ...(unknown ? [`${unknown === 1 ? '1 movimiento sin cambio a euros queda fuera' : `${unknown} movimientos sin cambio a euros quedan fuera`}`] : []), ...extra],
     updatedAt: input.today,
   });
   const inRange = input.moves.filter((move) => move.date.slice(0, 10) >= period.from && move.date.slice(0, 10) <= period.to && move.cls === 'expense' && move.eur != null) as (PfMove & { eur: number })[];
