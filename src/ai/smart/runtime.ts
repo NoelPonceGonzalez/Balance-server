@@ -6,6 +6,7 @@
  */
 import mongoose from 'mongoose';
 import { AiSettings } from '../../models/AiAccess.js';
+import { ReportSnapshot } from '../../models/AiAuto.js';
 import { Notification } from '../../models/Notification.js';
 import { SmartEvent } from '../../models/SmartEvent.js';
 import { User } from '../../models/User.js';
@@ -100,8 +101,17 @@ export async function enrichWithAi(userId: string, candidate: SmartCandidate): P
   }
 }
 
+/** Resúmenes periódicos listos (últimos 3 días) de quien pidió que se le avise. */
+async function readyReports(userId: string): Promise<{ id: string; kind: string; label: string }[]> {
+  const settings = await AiSettings.findOne({ userId }).select('summaries').lean();
+  const summaries = (settings as { summaries?: { frequency?: string; notify?: boolean } } | null)?.summaries;
+  if (!summaries || summaries.frequency === 'off' || summaries.notify === false) return [];
+  const rows = await ReportSnapshot.find({ userId, origin: 'scheduled', generatedAt: { $gte: new Date(Date.now() - 3 * 86_400_000) } }).select('kind content.period.label').limit(3).lean();
+  return rows.map((row) => ({ id: String(row._id), kind: row.kind, label: String((row.content as { period?: { label?: string } } | null)?.period?.label || '') }));
+}
+
 export function smartDeps(): SmartDeps {
-  return { store: mongoSmartStore, source: serverFinanceSource, enrich: enrichWithAi, extra: smartExtra((userId) => cached(userId, 'auto-data', 5 * 60_000, () => loadAutoData(userId)), automationPrefs) };
+  return { store: mongoSmartStore, source: serverFinanceSource, enrich: enrichWithAi, extra: smartExtra((userId) => cached(userId, 'auto-data', 5 * 60_000, () => loadAutoData(userId)), automationPrefs, readyReports) };
 }
 
 let running = false;

@@ -148,7 +148,7 @@ router.post('/suggestions/:id/confirm', asyncRoute(async (req, res) => {
 router.post('/run', rateLimit(3, 60 * 60_000, perUser), asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
   const prefs = await automationPrefs(userId);
-  if (!prefs.enabled) throw new HttpError(409, 'Activa la automatización en Inteligencia › Ajustes.');
+  if (!prefs.enabled) throw new HttpError(409, 'Activa la automatización en Finanzas › Automatización.');
   invalidateUser(userId);
   res.json(await runAutomation(userId, mongoAutomationStore, { force: true }));
 }));

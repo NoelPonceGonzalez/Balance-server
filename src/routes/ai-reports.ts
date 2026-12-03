@@ -2,7 +2,8 @@
  * MACROFASE 05 (F) — Informes financieros (API). Funcionan sin IA. Solo del usuario autenticado; sin URLs públicas,
  * sin compartir y sin correo: el informe se ve en la app y se exporta en el propio dispositivo.
  *
- *   POST   /api/ai/reports/preview   informe dinámico (se calcula ahora; no guarda nada; no invalida cachés)
+ *   POST   /api/ai/reports/preview   informe dinámico (se calcula ahora; no guarda nada; no invalida cachés);
+ *                                     con enrich:true, además un resumen redactado con IA (validado) o el motivo
  *   GET    /api/ai/reports           informes conservados
  *   POST   /api/ai/reports           conservar uno (o regenerarlo: nuevo documento que apunta al anterior)
  *   GET    /api/ai/reports/:id       un informe conservado, tal como se guardó
@@ -15,6 +16,8 @@ import { asyncRoute, HttpError, rateLimit } from '../http.js';
 import { ReportSnapshot } from '../models/AiAuto.js';
 import { PeriodError, REPORT_KINDS, type PeriodParams, type ReportKind } from '../ai/reports/period.js';
 import { generateReport, listReports, storeReport } from '../ai/reports/runtime.js';
+import { gatewaySummaryRunner } from '../ai/reports/scheduled.js';
+import { enrichSummary } from '../ai/reports/summary.js';
 import { owner } from './ai.js';
 
 const router = Router();
@@ -58,7 +61,10 @@ function validId(id: string) {
 
 router.post('/preview', rateLimit(30, 10 * 60_000, perUser), asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
-  res.json({ report: await build(userId, req.body) });
+  const report = await build(userId, req.body);
+  // Redacción con IA solo si se pide expresamente; si no cuadra o falla, se queda el resumen determinista.
+  const summary = req.body?.enrich === true ? await enrichSummary(userId, report, gatewaySummaryRunner) : null;
+  res.json({ report, summary });
 }));
 
 router.get('/', asyncRoute(async (req, res) => {
@@ -80,10 +86,10 @@ router.post('/', rateLimit(20, 60 * 60_000, perUser), asyncRoute(async (req, res
 
 router.get('/:id', asyncRoute(async (req, res) => {
   const userId = owner(req as AuthRequest);
-  const doc = await ReportSnapshot.findOne({ _id: validId(String(req.params.id)), userId: oid(userId) }).select('content origin supersedes generatedAt version').lean();
+  const doc = await ReportSnapshot.findOne({ _id: validId(String(req.params.id)), userId: oid(userId) }).select('content summary origin supersedes generatedAt version').lean();
   if (!doc) throw new HttpError(404, 'Ese informe no existe.');
   const replacedBy = await ReportSnapshot.findOne({ userId: oid(userId), supersedes: doc._id }).select('_id').lean();
-  res.json({ id: String(doc._id), origin: doc.origin, supersedes: doc.supersedes ? String(doc.supersedes) : null, replacedBy: replacedBy ? String(replacedBy._id) : null, report: doc.content });
+  res.json({ id: String(doc._id), origin: doc.origin, supersedes: doc.supersedes ? String(doc.supersedes) : null, replacedBy: replacedBy ? String(replacedBy._id) : null, report: doc.content, summary: doc.summary ?? null });
 }));
 
 router.delete('/:id', rateLimit(60, 60 * 60_000, perUser), asyncRoute(async (req, res) => {

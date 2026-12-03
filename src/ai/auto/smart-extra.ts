@@ -28,11 +28,41 @@ export function smartCandidatesOf(data: AutoData, prefs: Pick<AutomationPrefs, '
   return out;
 }
 
+export interface ReadyReport {
+  id: string;
+  kind: string;
+  label: string;
+}
+
+const KIND_TEXT: Record<string, string> = { weekly: 'semanal', monthly: 'mensual', annual: 'anual', investments: 'de cartera', custom: 'personalizado' };
+
+/**
+ * MACROFASE 05 (H) — Aviso breve de que hay un resumen periódico listo. Sin cifras ni datos sensibles: el detalle se ve
+ * al abrir Balance. Uno por informe (deduplicado por su id).
+ */
+export function summaryCandidates(ready: ReadyReport[]): SmartCandidate[] {
+  return ready.map((row) => ({
+    category: 'summaries',
+    dedupeKey: `summary:${row.id}`,
+    priority: 3,
+    title: `Tu resumen ${KIND_TEXT[row.kind] || ''} está listo`.replace(/\s+/g, ' '),
+    body: 'Ábrelo en Finanzas › Informes.',
+    facts: {},
+    url: '/',
+  }));
+}
+
 /** Proveedor de candidatos para `runSmart` (carga los datos solo si el usuario activó esas categorías). */
-export function smartExtra(load: (userId: string) => Promise<AutoData>, prefsOf: (userId: string) => Promise<AutomationPrefs>) {
+export function smartExtra(
+  load: (userId: string) => Promise<AutoData>,
+  prefsOf: (userId: string) => Promise<AutomationPrefs>,
+  readyOf?: (userId: string) => Promise<ReadyReport[]>,
+) {
   return async (userId: string, prefs: SmartPrefs): Promise<SmartCandidate[]> => {
-    if (!prefs.categories.includes('anomalies') && !prefs.categories.includes('recurring')) return [];
+    const out: SmartCandidate[] = [];
+    if (readyOf && prefs.categories.includes('summaries')) out.push(...summaryCandidates(await readyOf(userId)));
+    if (!prefs.categories.includes('anomalies') && !prefs.categories.includes('recurring')) return out;
     const [data, auto] = await Promise.all([load(userId), prefsOf(userId)]);
-    return smartCandidatesOf(data, auto, prefs.categories);
+    return [...out, ...smartCandidatesOf(data, auto, prefs.categories)];
   };
 }

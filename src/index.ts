@@ -26,6 +26,7 @@ import aiRoutes from './routes/ai.js';
 import aiInvestRoutes from './routes/ai-invest.js';
 import aiAutoRoutes from './routes/ai-auto.js';
 import aiReportsRoutes from './routes/ai-reports.js';
+import { startSummaryLoop } from './ai/reports/scheduled.js';
 import { invalidateOnWrite } from './ai/cache.js';
 import { startMarketLoop } from './services/market.js';
 import { startReminderLoop } from './services/plan-reminders.js';
@@ -119,6 +120,7 @@ const start = async () => {
   startSmartLoop();
   // MACROFASE 05: automatización (solo quien la activa), también en su propio bucle.
   startAutomationLoop();
+  startSummaryLoop();
   startSkinportFeed();
   app.listen(config.port, '0.0.0.0', () => {
     console.log(`✅ Patrimonio API en http://0.0.0.0:${config.port}`);

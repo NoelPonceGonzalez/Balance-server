@@ -61,7 +61,8 @@ export interface SmartReport {
 
 /** Texto final: el enriquecido solo si existe, es corto y no trae cifras que no estén en los datos del aviso. */
 async function textOf(userId: string, candidate: SmartCandidate, deps: SmartDeps, enrich: boolean): Promise<{ body: string; enriched: boolean; failed: boolean }> {
-  if (!enrich || !deps.enrich) return { body: candidate.body, enriched: false, failed: false };
+  // MACROFASE 05 (H): el aviso de resumen listo no lleva cifras ni se redacta con IA.
+  if (!enrich || !deps.enrich || candidate.category === 'summaries') return { body: candidate.body, enriched: false, failed: false };
   try {
     const text = await deps.enrich(userId, candidate);
     if (!text || text.length > 240 || ungroundedAgainst(text, { facts: candidate.facts, body: candidate.body, title: candidate.title }).length) return { body: candidate.body, enriched: false, failed: Boolean(text) };
