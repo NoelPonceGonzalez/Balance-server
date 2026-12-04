@@ -128,6 +128,19 @@ describe('MACROFASE 08: comercialización', () => {
     assert.equal(await BillingEventRecord.countDocuments({}), 1);
   });
 
+  it('acceso interno (creador): Intelligence sin fecha y ningún pago posible', async () => {
+    const a = await person('Noel');
+    await commerce.grant(a.userId, 'internal', 'intelligence', null, 'creador');
+    const me = await send(a.token, 'GET', '/api/billing/me');
+    assert.equal(me.body.access.tier, 'intelligence');
+    assert.equal(me.body.access.basis, 'internal');
+    assert.equal(me.body.access.until, null);
+    const checkout = await send(a.token, 'POST', '/api/billing/checkout', { tier: 'intelligence', interval: 'year' });
+    assert.equal(checkout.status, 409);
+    assert.equal(checkout.body.code, 'internal_access');
+    assert.equal((await entitlementOf(a.userId)).plan, 'intelligence');
+  });
+
   it('pago rechazado o cancelado en el checkout: sin acceso', async () => {
     const a = await person();
     const created = await send(a.token, 'POST', '/api/billing/checkout', { tier: 'intelligence', interval: 'year' });

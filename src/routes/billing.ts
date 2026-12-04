@@ -86,6 +86,8 @@ router.post('/checkout', rateLimit(10, 60 * 60_000, perUser), asyncRoute(async (
   const provider = needProvider();
   const { state, grants } = await subscriptionOf(userId);
   const access = effectiveAccess(state, grants, new Date());
+  // Acceso interno (el del creador): todo incluido y nunca se le cobra; no se abre ningún pago.
+  if (access.basis === 'internal') throw new HttpError(409, 'Tu cuenta tiene acceso interno: todo incluido y sin coste.', 'internal_access');
   if (access.basis === 'subscription' && TIER_RANK[access.tier] >= TIER_RANK[tier]) throw new HttpError(409, 'Ya tienes este plan. Para cambiarlo, usa «Cambiar de plan».', 'already_subscribed');
   if (access.basis === 'subscription') throw new HttpError(409, 'Ya tienes una suscripción: usa «Cambiar de plan».', 'use_change');
   const price = priceOf(tier, interval);
